@@ -53,6 +53,10 @@ uint32_t target_bytes;
 FILE *f_tmem, *f_draws, *f_frames;
 uint32_t reads, shadow_misses;
 
+// With a script, the dump is of the script's commands alone.
+bool in_script;
+inline bool recording() { return dump && (script_path.empty() || in_script); }
+
 inline uint8_t rd8(uint32_t a) { return dram[(a & dram_mask) ^ 3]; }
 inline void wr8(uint32_t a, uint8_t v) { dram[(a & dram_mask) ^ 3] = v; }
 
@@ -117,7 +121,7 @@ void shadow_row(const Meta &m, uint32_t src, uint32_t dst, uint32_t bytes, bool 
 
 void log_load(const char *op, unsigned tile, const Meta &m, uint32_t sl, uint32_t tl, uint32_t sh, uint32_t th)
 {
-	if (!dump)
+	if (!recording())
 		return;
 	char line[160];
 	snprintf(line, sizeof(line), "%s\t%06x\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u", op, image.addr,
@@ -150,11 +154,13 @@ void load(uint32_t op, const uint32_t *w)
 			return;
 		uint32_t bytes = (count * ibits + 7) >> 3;
 		uint32_t src = image.addr + (((tl * image.width + sl) * ibits) >> 3);
-		uint32_t step = split_halves(m) ? 16 : 8; // RDRAM bytes that make one 64-bit TMEM word
-		for (uint32_t i = 0; i * step < bytes; i++)
+		// Each step takes 64 bits of RDRAM: a 64-bit word of TMEM, or 32 bits in each half of a
+		// split tile.
+		uint32_t advance = split_halves(m) ? 4 : 8;
+		for (uint32_t i = 0; i * 8 < bytes; i++)
 		{
 			uint32_t t = (i * th) >> 11;
-			shadow_row(m, src + i * step, m.offset + (i + t * (m.stride >> 3)) * 8, step, t & 1);
+			shadow_row(m, src + i * 8, m.offset + i * advance + t * m.stride, 8, t & 1);
 		}
 	}
 	else if (op == 0x34) // LoadTile: rows tl..th of columns sl..sh
@@ -480,7 +486,9 @@ void run_script(CommandProcessor &fe, Device &device)
 					fprintf(stderr, "[texdump] script: a command runs past its record\n");
 					abort();
 				}
+				in_script = true;
 				command(fe, device, &words[i]);
+				in_script = false;
 				if (op >= 8)
 					fe.enqueue_command(n, &words[i]);
 				i += n;
@@ -525,6 +533,7 @@ void init(uint8_t *rdram, uint32_t rdram_size)
 	dram_mask = rdram_size - 1;
 	frame = 0;
 	script_done = !(script && *script);
+	script_path.clear();
 	if (!script_done)
 	{
 		script_path = script;
@@ -588,11 +597,11 @@ void command(CommandProcessor &fe, Device &device, const uint32_t *w)
 	switch (op)
 	{
 	case 0x0a: case 0x0b: case 0x0e: case 0x0f:
-		if (dump)
+		if (recording())
 			draw(fe, device, op, (w[0] >> 16) & 7, (w[0] >> 19) & 7);
 		break;
 	case 0x24: case 0x25:
-		if (dump)
+		if (recording())
 			draw(fe, device, op, (w[1] >> 24) & 7, 0);
 		break;
 	case 0x29:

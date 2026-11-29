@@ -26,7 +26,8 @@
 // M64P_TEXDUMP_SCRIPT=<file>  runs a script of RDRAM writes, RDP commands and read-backs once, at
 //   the first command list after frame M64P_TEXDUMP_SCRIPT_FRAME (default 3), and writes what it
 //   read to <file>.out (texdump.cpp, run_script). It draws over the game's RDRAM and RDP state:
-//   a run to ask this RDP how it decodes a texture, and then thrown away.
+//   a run to ask this RDP how it decodes a texture, and then thrown away. With both set, the dump
+//   is of the script's commands alone.
 
 #include "rdp_device.hpp"
 #include "device.hpp"
