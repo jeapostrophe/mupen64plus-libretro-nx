@@ -21,8 +21,10 @@
 //   loads.tsv         each distinct LoadBlock, LoadTile and LoadTLUT with the texture image and
 //                     the tile it loaded (address, format, size, tile parameters) and how often;
 //   loads-frames.tsv  with M64P_TEXDUMP_FRAMELOG=1, every load of every frame, the frame first.
-//   A frame is a SyncFull. The game's emulation is not changed: the dump waits on the renderer the
-//   first time a draw key is seen and reads.
+//   A frame is a SyncFull. The dump changes no RDP command and no RDRAM, but it waits on the
+//   renderer the first time a draw key is seen, and a game that reads a frame buffer the renderer
+//   is still drawing (retro-trainer's cores/README.md, "Determinism") can then read it sooner or
+//   later than it would have: a replay with the dump on can part from one without.
 //
 // M64P_TEXDUMP_SCRIPT=<file>  runs a script of RDRAM writes, RDP commands and read-backs once, at
 //   the first command list after frame M64P_TEXDUMP_SCRIPT_FRAME (default 3), and writes what it
