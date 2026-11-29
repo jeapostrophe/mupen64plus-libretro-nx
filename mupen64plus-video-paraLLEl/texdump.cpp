@@ -41,15 +41,23 @@ uint32_t other_modes[2], combine[2];
 uint8_t shadow[0x1000];
 uint32_t word_src[512]; // the RDRAM address each 64-bit TMEM word was loaded from
 uint64_t tile_key[8];
-bool tile_key_valid[8];
+bool tile_key_valid[8], tile_key_fed[8];
 
 struct Usage { uint32_t frames, draws, last_frame; };
 std::unordered_map<uint64_t, Usage> usage;
 std::unordered_map<uint64_t, uint32_t> blobs;
 struct LoadAgg { uint32_t loads, frames, first, last; };
 std::map<std::string, LoadAgg> loads;
-std::vector<std::pair<uint32_t, uint32_t>> targets; // RDRAM ranges set as colour or depth images
-uint32_t target_bytes;
+// The RDRAM the game renders to: the colour image, and the depth image when depth is on, each as
+// far down as the scissor reaches, marked when a primitive is drawn there. A mark lapses when
+// nothing has been drawn there for TARGET_LIFE frames, so memory that was a render target once
+// and holds textures now is read as textures.
+struct Target { uint32_t lo, hi, last; };
+std::vector<Target> targets;
+const uint32_t TARGET_LIFE = 60;
+struct { uint32_t addr, width, bytes; } colour;
+uint32_t depth_addr, scissor_lines;
+bool target_marked; // the current images are marked for this frame
 FILE *f_tmem, *f_draws, *f_frames;
 uint32_t reads, shadow_misses;
 
@@ -194,15 +202,21 @@ void load(uint32_t op, const uint32_t *w)
 	}
 }
 
-// The GPU's TMEM as big-endian bytes, once every command enqueued so far has run. A flush with
-// nothing to read back enqueues no fence (Renderer::submit_to_queue), so wait on one of our own
-// behind it on the renderer's queue.
-void read_tmem(CommandProcessor &fe, Device &device, uint8_t *out)
+// Returns once every command enqueued so far has run on the GPU. A flush with nothing to read
+// back enqueues no fence (Renderer::submit_to_queue), so wait on one of our own behind it on the
+// renderer's queue.
+void wait_idle(CommandProcessor &fe, Device &device)
 {
 	fe.wait_for_timeline(fe.signal_timeline());
 	Fence fence;
 	device.submit_empty(CommandBuffer::Type::AsyncCompute, &fence);
 	fence->wait();
+}
+
+// The GPU's TMEM as big-endian bytes.
+void read_tmem(CommandProcessor &fe, Device &device, uint8_t *out)
+{
+	wait_idle(fe, device);
 	const uint8_t *gpu = static_cast<const uint8_t *>(fe.get_tmem());
 	for (unsigned i = 0; i < 0x1000; i++)
 		out[i] = gpu[i ^ 3];
@@ -274,12 +288,39 @@ void masked(const Region &r, const uint8_t *tmem, uint8_t *out)
 	memcpy(out + r.tlut_lo, tmem + r.tlut_lo, r.tlut_hi - r.tlut_lo);
 }
 
-// Whether RDRAM `addr` is inside a colour or depth image the game has rendered to: texels loaded
-// from there are a frame fed back (a fade, a blur), not a texture anyone drew.
+void mark_target(uint32_t lo, uint32_t bytes)
+{
+	for (auto &t : targets)
+		if (t.lo == lo)
+		{
+			if (frame - t.last > TARGET_LIFE)
+				t.hi = lo;
+			if (t.hi < lo + bytes)
+				t.hi = lo + bytes;
+			t.last = frame;
+			return;
+		}
+	targets.push_back({ lo, lo + bytes, frame });
+}
+
+// A primitive is drawn: its colour image, and its depth image if it tests or writes depth, are
+// rendered to down to the scissor's last line.
+void rendered_to()
+{
+	if (target_marked)
+		return;
+	target_marked = true;
+	mark_target(colour.addr, colour.width * scissor_lines * colour.bytes);
+	if (other_modes[1] & 0x30)
+		mark_target(depth_addr, colour.width * scissor_lines * 2);
+}
+
+// Whether RDRAM `addr` is inside an image the game is rendering to: texels loaded from there are
+// a frame fed back (a fade, a blur), not a texture anyone drew.
 bool rendered(uint32_t addr)
 {
-	for (auto &f : targets)
-		if (addr >= f.first && addr < f.second)
+	for (auto &t : targets)
+		if (addr >= t.lo && addr < t.hi && frame - t.last <= TARGET_LIFE)
 			return true;
 	return false;
 }
@@ -292,7 +333,7 @@ void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile,
 	uint32_t src = word_src[(m.offset >> 3) & 511];
 	bool fed_back = src && rendered(src);
 	uint8_t image[0x1000];
-	if (!tile_key_valid[tile])
+	if (!tile_key_valid[tile] || tile_key_fed[tile] != fed_back)
 	{
 		// The tile size's origin only scrolls the texture, and the shifts only scale it.
 		uint32_t k[6] = { tiles[tile].w0, tiles[tile].w1 & ~0x3c0fu, r.w, r.h, other_modes[0] & 0xc000u,
@@ -305,6 +346,7 @@ void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile,
 			tile_key[tile] = XXH64(image, sizeof(image), XXH64(k, sizeof(k), 0));
 		}
 		tile_key_valid[tile] = true;
+		tile_key_fed[tile] = fed_back;
 	}
 	uint64_t key = tile_key[tile];
 	auto it = usage.find(key);
@@ -394,10 +436,11 @@ void draw(CommandProcessor &fe, Device &device, unsigned op, unsigned tile, unsi
 			next = a1 || b0;
 		}
 	}
-	if (other_modes[0] & (1u << 16)) // texture LOD: the tiles of every level
+	if (other_modes[0] & (1u << 16)) // texture LOD: a tile a level, and one more under detail or sharpen
 	{
+		unsigned last = levels + ((other_modes[0] >> 17) & 3 ? 1 : 0);
 		if (first || next)
-			for (unsigned l = 0; l <= levels + 1 && l < 8; l++)
+			for (unsigned l = 0; l <= last && l < 8; l++)
 				draw_tile(fe, device, op, tile + l, l ? 2 : 0);
 		return;
 	}
@@ -432,11 +475,6 @@ void write_tables()
 	fclose(f);
 	rename(part.c_str(), final_name.c_str());
 }
-
-const unsigned cmd_len[64] = {
-	1, 1, 1, 1, 1, 1, 1, 1, 4, 6, 12, 14, 12, 14, 20, 22, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-	1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1,  1,  1,  1,  1,  1,  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-};
 
 uint32_t get32(FILE *f)
 {
@@ -480,7 +518,7 @@ void run_script(CommandProcessor &fe, Device &device)
 				w = get32(in);
 			for (size_t i = 0; i < words.size();)
 			{
-				unsigned op = (words[i] >> 24) & 63, n = cmd_len[op] * 2;
+				unsigned op = (words[i] >> 24) & 63, n = cmd_len_lut[op] * 2;
 				if (i + n > words.size())
 				{
 					fprintf(stderr, "[texdump] script: a command runs past its record\n");
@@ -497,8 +535,7 @@ void run_script(CommandProcessor &fe, Device &device)
 		else if (tag == 'R')
 		{
 			uint32_t addr = get32(in), len = get32(in);
-			uint8_t tmem[0x1000];
-			read_tmem(fe, device, tmem);
+			wait_idle(fe, device);
 			for (uint32_t i = 0; i < len; i++)
 				fputc(rd8(addr + i), out);
 		}
@@ -534,6 +571,7 @@ void init(uint8_t *rdram, uint32_t rdram_size)
 	frame = 0;
 	script_done = !(script && *script);
 	script_path.clear();
+	script_frame = 3;
 	if (!script_done)
 	{
 		script_path = script;
@@ -548,7 +586,9 @@ void init(uint8_t *rdram, uint32_t rdram_size)
 	blobs.clear();
 	loads.clear();
 	targets.clear();
-	target_bytes = 0;
+	colour = {};
+	depth_addr = scissor_lines = 0;
+	target_marked = false;
 	reads = shadow_misses = 0;
 	if (dump)
 	{
@@ -594,6 +634,8 @@ void poll(CommandProcessor &fe, Device &device)
 void command(CommandProcessor &fe, Device &device, const uint32_t *w)
 {
 	unsigned op = (w[0] >> 24) & 63;
+	if ((op >= 0x08 && op <= 0x0f) || op == 0x24 || op == 0x25 || op == 0x36)
+		rendered_to();
 	switch (op)
 	{
 	case 0x0a: case 0x0b: case 0x0e: case 0x0f:
@@ -606,14 +648,20 @@ void command(CommandProcessor &fe, Device &device, const uint32_t *w)
 		break;
 	case 0x29:
 		frame++;
+		target_marked = false;
 		if (dump && frame % 600 == 0)
 			write_tables();
 		break;
+	case 0x2d:
+		scissor_lines = ((w[1] & 0xfff) + 3) >> 2;
+		target_marked = false;
+		break;
 	case 0x2f:
 		if ((other_modes[0] ^ w[0]) & 0xc000u)
-			memset(tile_key_valid, 0, sizeof(tile_key_valid));
+			touched();
 		other_modes[0] = w[0];
 		other_modes[1] = w[1];
+		target_marked = false;
 		break;
 	case 0x30: case 0x33: case 0x34:
 		load(op, w);
@@ -634,24 +682,16 @@ void command(CommandProcessor &fe, Device &device, const uint32_t *w)
 		tile_key_valid[(w[1] >> 24) & 7] = false;
 		break;
 	}
-	case 0x3e: case 0x3f:
-	{
-		// A colour image's extent is its width by 480 lines at most; a depth image is as big.
-		uint32_t addr = w[1] & 0x00ffffffu;
-		if (op == 0x3f)
-			target_bytes = ((w[0] & 0x3ff) + 1) * 480 * (((w[0] >> 19) & 3) == 3 ? 4 : 2);
-		bool known = false;
-		for (auto &f : targets)
-			if (f.first == addr)
-			{
-				known = true;
-				if (f.second < addr + target_bytes)
-					f.second = addr + target_bytes;
-			}
-		if (!known)
-			targets.emplace_back(addr, addr + target_bytes);
+	case 0x3e:
+		depth_addr = w[1] & 0x00ffffffu;
+		target_marked = false;
 		break;
-	}
+	case 0x3f:
+		colour.addr = w[1] & 0x00ffffffu;
+		colour.width = (w[0] & 0x3ff) + 1;
+		colour.bytes = (4u << ((w[0] >> 19) & 3)) >> 3;
+		target_marked = false;
+		break;
 	case 0x3c:
 		combine[0] = w[0];
 		combine[1] = w[1];

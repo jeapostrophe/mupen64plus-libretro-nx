@@ -14,8 +14,9 @@
 //                     its TMEM image's index in tmem.bin, whether this file's own reading of the
 //                     loads gave the same TMEM, the RDRAM addresses its texels and TLUT came from,
 //                     and the byte ranges of TMEM its image kept. A tile loaded from a colour or
-//                     depth image the game rendered (a frame fed back) gets one line per place
-//                     it was loaded from and no image (blob -1);
+//                     depth image the game drew to in the last 60 frames, within the lines its
+//                     scissor reached (a frame fed back), gets one line per place it was loaded
+//                     from and no image (blob -1);
 //   usage.tsv         per draws.tsv key, the frames and primitives that drew with it;
 //   loads.tsv         each distinct LoadBlock, LoadTile and LoadTLUT with the texture image and
 //                     the tile it loaded (address, format, size, tile parameters) and how often;
@@ -34,6 +35,8 @@
 
 namespace RDP
 {
+extern const unsigned cmd_len_lut[64]; // each RDP command's length in 64-bit words (rdp.cpp)
+
 namespace TexDump
 {
 extern bool active;
