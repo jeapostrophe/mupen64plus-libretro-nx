@@ -321,10 +321,14 @@ void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile,
 	{
 		uint8_t tmem[0x1000];
 		read_tmem(fe, device, tmem);
-		same = !memcmp(tmem, shadow, sizeof(tmem));
+		// Compared inside the tile's region: elsewhere TMEM may hold a fed-back frame, which the
+		// shadow read from RDRAM before the renderer had drawn it.
+		uint8_t expect[0x1000];
+		masked(r, shadow, expect);
+		masked(r, tmem, image);
+		same = !memcmp(image, expect, sizeof(image));
 		if (!same)
 			shadow_misses++;
-		masked(r, tmem, image);
 		uint64_t h = XXH64(image, sizeof(image), 0);
 		auto b = blobs.find(h);
 		if (b == blobs.end())
