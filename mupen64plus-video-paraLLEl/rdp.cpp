@@ -1,4 +1,5 @@
 #include "rdp.hpp"
+#include "texdump.hpp"
 #include "timeline_trace_file.hpp"
 #include "Gfx #1.3.h"
 #include "parallel.h"
@@ -47,6 +48,9 @@ static const unsigned cmd_len_lut[64] = {
 
 void process_commands()
 {
+	if (TexDump::active && frontend)
+		TexDump::poll(*frontend, *device);
+
 	const uint32_t DP_CURRENT = *GET_GFX_INFO(DPC_CURRENT_REG) & 0x00FFFFF8;
 	const uint32_t DP_END = *GET_GFX_INFO(DPC_END_REG) & 0x00FFFFF8;
 	// This works in parallel-n64, but not this repo for some reason.
@@ -103,6 +107,9 @@ void process_commands()
 			*GET_GFX_INFO(DPC_START_REG) = *GET_GFX_INFO(DPC_CURRENT_REG) = *GET_GFX_INFO(DPC_END_REG);
 			return;
 		}
+
+		if (TexDump::active && frontend)
+			TexDump::command(*frontend, *device, &cmd_data[2 * cmd_cur]);
 
 		if (command >= 8 && frontend)
 			frontend->enqueue_command(cmd_length * 2, &cmd_data[2 * cmd_cur]);
@@ -247,6 +254,11 @@ bool init()
 	if (super_sampled_dither)
 		flags |= COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT;
 
+	// The analysis-only texture dump (texdump.hpp) reads the GPU's TMEM back; off, nothing changes.
+	TexDump::init(reinterpret_cast<uint8_t *>(gfx_info.RDRAM), rdram_size);
+	if (TexDump::active)
+		flags |= COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+
 	log_cb(RETRO_LOG_INFO, "paraLLEl-RDP: Using RDRAM size of %u bytes.\n", rdram_size);
 	frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
 				offset, rdram_size, rdram_size / 2, flags));
@@ -272,6 +284,7 @@ bool init()
 
 void deinit()
 {
+	TexDump::deinit();
 	begin_ts.reset();
 	end_ts.reset();
 	retro_image_handles.clear();
