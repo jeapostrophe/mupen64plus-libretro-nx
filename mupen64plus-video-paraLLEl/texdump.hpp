@@ -7,11 +7,13 @@
 // M64P_TEXDUMP=<dir>  (the dir must exist) writes there, for this run:
 //   tmem.bin          the distinct 4 KB TMEM images textures were drawn from, back to back, as
 //                     big-endian bytes read back from the GPU's TMEM (odd rows stored as the RDP
-//                     stores them, the halves of each 64-bit word swapped);
+//                     stores them, the halves of each 64-bit word swapped), each zeroed outside
+//                     the bytes its tile's texels and TLUT can come from (texdump.cpp, region_of);
 //   draws.tsv         one line per distinct (tile descriptor, tile size, TLUT mode, TMEM) a textured
 //                     primitive fetched from: the raw SetTile, SetTileSize and SetOtherModes words,
 //                     its TMEM image's index in tmem.bin, whether this file's own reading of the
-//                     loads gave the same TMEM, and the RDRAM addresses its texels and TLUT came from;
+//                     loads gave the same TMEM, the RDRAM addresses its texels and TLUT came from,
+//                     and the byte ranges of TMEM its image kept;
 //   usage.tsv         per draws.tsv key, the frames and primitives that drew with it;
 //   loads.tsv         each distinct LoadBlock, LoadTile and LoadTLUT with the texture image and
 //                     the tile it loaded (address, format, size, tile parameters) and how often;

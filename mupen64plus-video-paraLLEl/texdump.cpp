@@ -40,8 +40,6 @@ uint32_t other_modes[2], combine[2];
 // only keys the cache of draws already seen: the texels dumped are the GPU's TMEM, read back.
 uint8_t shadow[0x1000];
 uint32_t word_src[512]; // the RDRAM address each 64-bit TMEM word was loaded from
-uint64_t shadow_hash;
-bool shadow_hash_valid;
 uint64_t tile_key[8];
 bool tile_key_valid[8];
 
@@ -70,7 +68,6 @@ FILE *open_out(const char *name, const char *mode)
 
 void touched()
 {
-	shadow_hash_valid = false;
 	memset(tile_key_valid, 0, sizeof(tile_key_valid));
 }
 
@@ -215,19 +212,68 @@ uint32_t tlut_run(uint32_t first, uint32_t max)
 	return n;
 }
 
+// One axis of a tile in texels: its mask's power of two where it wraps or mirrors, else the tile
+// size's span, the smaller of the two where it clamps under a mask.
+uint32_t extent(uint32_t lo, uint32_t hi, uint32_t mask, bool clamp)
+{
+	uint32_t span = (((hi >> 2) - (lo >> 2)) & 0x3ff) + 1;
+	if (!mask)
+		return span;
+	uint32_t wrap = 1u << (mask > 10 ? 10 : mask);
+	return clamp && span < wrap ? span : wrap;
+}
+
+// The TMEM bytes a tile's texels and TLUT entries can come from: [lo, hi) for the texels (and the
+// same bytes of the high half for a 32-bit or YUV tile), [tlut_lo, tlut_hi) for the TLUT. Texels
+// past the end of TMEM (of its low half, under a TLUT or split) are left out, not wrapped.
+struct Region { uint32_t lo, hi, tlut_lo, tlut_hi; bool split; };
+Region region_of(const Tile &t, bool tlut)
+{
+	Meta m = meta_of(t);
+	uint32_t w = extent((t.lo >> 12) & 0xfff, (t.hi >> 12) & 0xfff, (t.w1 >> 4) & 15, t.w1 & (1u << 9));
+	uint32_t h = extent(t.lo & 0xfff, t.hi & 0xfff, (t.w1 >> 14) & 15, t.w1 & (1u << 19));
+	if (h > 256)
+		h = 256;
+	Region r;
+	r.split = split_halves(m);
+	uint32_t limit = (tlut || r.split) ? 0x800 : 0x1000;
+	uint32_t row = (((w * (r.split ? 16 : 4u << m.size)) + 63) >> 6) << 3;
+	r.lo = m.offset;
+	r.hi = m.stride ? m.offset + m.stride * (h - 1) + row : m.offset + row;
+	if (r.hi > limit)
+		r.hi = limit;
+	if (r.lo > r.hi)
+		r.lo = r.hi;
+	r.tlut_lo = r.tlut_hi = 0;
+	if (tlut)
+	{
+		r.tlut_lo = m.size == 0 ? 0x800 + m.palette * 128 : 0x800;
+		r.tlut_hi = m.size == 0 ? r.tlut_lo + 128 : 0x1000;
+	}
+	return r;
+}
+
+// `tmem` with everything outside the region zeroed, so one texture is one image whatever else
+// TMEM holds.
+void masked(const Region &r, const uint8_t *tmem, uint8_t *out)
+{
+	memset(out, 0, 0x1000);
+	memcpy(out + r.lo, tmem + r.lo, r.hi - r.lo);
+	if (r.split)
+		memcpy(out + 0x800 + r.lo, tmem + 0x800 + r.lo, r.hi - r.lo);
+	memcpy(out + r.tlut_lo, tmem + r.tlut_lo, r.tlut_hi - r.tlut_lo);
+}
+
 void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile, unsigned role)
 {
 	tile &= 7;
+	Region r = region_of(tiles[tile], other_modes[0] & 0x8000u);
+	uint8_t image[0x1000];
 	if (!tile_key_valid[tile])
 	{
-		if (!shadow_hash_valid)
-		{
-			shadow_hash = XXH64(shadow, sizeof(shadow), 0);
-			shadow_hash_valid = true;
-		}
-		uint32_t k[7] = { uint32_t(shadow_hash), uint32_t(shadow_hash >> 32), tiles[tile].w0, tiles[tile].w1,
-			              tiles[tile].lo, tiles[tile].hi, other_modes[0] & 0xc000u };
-		tile_key[tile] = XXH64(k, sizeof(k), 0);
+		masked(r, shadow, image);
+		uint32_t k[5] = { tiles[tile].w0, tiles[tile].w1, tiles[tile].lo, tiles[tile].hi, other_modes[0] & 0xc000u };
+		tile_key[tile] = XXH64(image, sizeof(image), XXH64(k, sizeof(k), 0));
 		tile_key_valid[tile] = true;
 	}
 	uint64_t key = tile_key[tile];
@@ -250,21 +296,22 @@ void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile,
 	bool same = !memcmp(tmem, shadow, sizeof(tmem));
 	if (!same)
 		shadow_misses++;
-	uint64_t h = XXH64(tmem, sizeof(tmem), 0);
+	masked(r, tmem, image);
+	uint64_t h = XXH64(image, sizeof(image), 0);
 	auto b = blobs.find(h);
 	if (b == blobs.end())
 	{
 		b = blobs.emplace(h, uint32_t(blobs.size())).first;
-		fwrite(tmem, 1, sizeof(tmem), f_tmem);
+		fwrite(image, 1, sizeof(image), f_tmem);
 		fflush(f_tmem);
 	}
 	Meta m = meta_of(tiles[tile]);
 	bool ci4 = m.size == 0;
 	uint32_t tlut_first = ci4 ? m.palette * 16 : 0;
-	fprintf(f_draws, "%016llx\t%u\t%02x\t%u\t%u\t%08x\t%08x\t%06x\t%06x\t%08x\t%08x\t%u\t%u\t%06x\t%06x\t%u\n",
+	fprintf(f_draws, "%016llx\t%u\t%02x\t%u\t%u\t%08x\t%08x\t%06x\t%06x\t%08x\t%08x\t%u\t%u\t%06x\t%06x\t%u\t%u\t%u\t%u\t%u\n",
 	        (unsigned long long)key, frame, op, tile, role, tiles[tile].w0, tiles[tile].w1, tiles[tile].lo,
 	        tiles[tile].hi, other_modes[0], other_modes[1], b->second, same ? 1 : 0, word_src[(m.offset >> 3) & 511],
-	        word_src[256 + tlut_first], tlut_run(tlut_first, ci4 ? 16 : 256));
+	        word_src[256 + tlut_first], tlut_run(tlut_first, ci4 ? 16 : 256), r.lo, r.hi, r.tlut_lo, r.tlut_hi);
 	fflush(f_draws);
 }
 
@@ -467,7 +514,7 @@ void init(uint8_t *rdram, uint32_t rdram_size)
 		f_tmem = open_out("tmem.bin", "wb");
 		f_draws = open_out("draws.tsv", "w");
 		fprintf(f_draws, "#key\tframe\top\ttile\trole\ttile_w0\ttile_w1\tsize_lo\tsize_hi\tother_modes_w0\t"
-		                 "other_modes_w1\tblob\tshadow_same\ttexel_src\ttlut_src\ttlut_run\n");
+		                 "other_modes_w1\tblob\tshadow_same\ttexel_src\ttlut_src\ttlut_run\tkeep_lo\tkeep_hi\ttlut_lo\ttlut_hi\n");
 		f_frames = frame_log ? open_out("loads-frames.tsv", "w") : nullptr;
 	}
 	fprintf(stderr, "[texdump] on: dump %s, script %s\n", dump ? out_dir.c_str() : "-",
