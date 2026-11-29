@@ -13,7 +13,9 @@
 //                     primitive fetched from: the raw SetTile, SetTileSize and SetOtherModes words,
 //                     its TMEM image's index in tmem.bin, whether this file's own reading of the
 //                     loads gave the same TMEM, the RDRAM addresses its texels and TLUT came from,
-//                     and the byte ranges of TMEM its image kept;
+//                     and the byte ranges of TMEM its image kept. A tile loaded from a colour or
+//                     depth image the game rendered (a frame fed back) gets one line per place
+//                     it was loaded from and no image (blob -1);
 //   usage.tsv         per draws.tsv key, the frames and primitives that drew with it;
 //   loads.tsv         each distinct LoadBlock, LoadTile and LoadTLUT with the texture image and
 //                     the tile it loaded (address, format, size, tile parameters) and how often;

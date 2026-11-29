@@ -48,6 +48,8 @@ std::unordered_map<uint64_t, Usage> usage;
 std::unordered_map<uint64_t, uint32_t> blobs;
 struct LoadAgg { uint32_t loads, frames, first, last; };
 std::map<std::string, LoadAgg> loads;
+std::vector<std::pair<uint32_t, uint32_t>> targets; // RDRAM ranges set as colour or depth images
+uint32_t target_bytes;
 FILE *f_tmem, *f_draws, *f_frames;
 uint32_t reads, shadow_misses;
 
@@ -226,7 +228,7 @@ uint32_t extent(uint32_t lo, uint32_t hi, uint32_t mask, bool clamp)
 // The TMEM bytes a tile's texels and TLUT entries can come from: [lo, hi) for the texels (and the
 // same bytes of the high half for a 32-bit or YUV tile), [tlut_lo, tlut_hi) for the TLUT. Texels
 // past the end of TMEM (of its low half, under a TLUT or split) are left out, not wrapped.
-struct Region { uint32_t lo, hi, tlut_lo, tlut_hi; bool split; };
+struct Region { uint32_t w, h, lo, hi, tlut_lo, tlut_hi; bool split; };
 Region region_of(const Tile &t, bool tlut)
 {
 	Meta m = meta_of(t);
@@ -235,6 +237,8 @@ Region region_of(const Tile &t, bool tlut)
 	if (h > 256)
 		h = 256;
 	Region r;
+	r.w = w;
+	r.h = h;
 	r.split = split_halves(m);
 	uint32_t limit = (tlut || r.split) ? 0x800 : 0x1000;
 	uint32_t row = (((w * (r.split ? 16 : 4u << m.size)) + 63) >> 6) << 3;
@@ -264,16 +268,36 @@ void masked(const Region &r, const uint8_t *tmem, uint8_t *out)
 	memcpy(out + r.tlut_lo, tmem + r.tlut_lo, r.tlut_hi - r.tlut_lo);
 }
 
+// Whether RDRAM `addr` is inside a colour or depth image the game has rendered to: texels loaded
+// from there are a frame fed back (a fade, a blur), not a texture anyone drew.
+bool rendered(uint32_t addr)
+{
+	for (auto &f : targets)
+		if (addr >= f.first && addr < f.second)
+			return true;
+	return false;
+}
+
 void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile, unsigned role)
 {
 	tile &= 7;
+	Meta m = meta_of(tiles[tile]);
 	Region r = region_of(tiles[tile], other_modes[0] & 0x8000u);
+	uint32_t src = word_src[(m.offset >> 3) & 511];
+	bool fed_back = src && rendered(src);
 	uint8_t image[0x1000];
 	if (!tile_key_valid[tile])
 	{
-		masked(r, shadow, image);
-		uint32_t k[5] = { tiles[tile].w0, tiles[tile].w1, tiles[tile].lo, tiles[tile].hi, other_modes[0] & 0xc000u };
-		tile_key[tile] = XXH64(image, sizeof(image), XXH64(k, sizeof(k), 0));
+		// The tile size's origin only scrolls the texture, and the shifts only scale it.
+		uint32_t k[6] = { tiles[tile].w0, tiles[tile].w1 & ~0x3c0fu, r.w, r.h, other_modes[0] & 0xc000u,
+			              fed_back ? src : 0 };
+		if (fed_back) // keyed by where it was rendered: its texels are new every frame
+			tile_key[tile] = XXH64(k, sizeof(k), 1);
+		else
+		{
+			masked(r, shadow, image);
+			tile_key[tile] = XXH64(image, sizeof(image), XXH64(k, sizeof(k), 0));
+		}
 		tile_key_valid[tile] = true;
 	}
 	uint64_t key = tile_key[tile];
@@ -291,26 +315,31 @@ void draw_tile(CommandProcessor &fe, Device &device, unsigned op, unsigned tile,
 	}
 	usage[key] = { 1, 1, frame };
 
-	uint8_t tmem[0x1000];
-	read_tmem(fe, device, tmem);
-	bool same = !memcmp(tmem, shadow, sizeof(tmem));
-	if (!same)
-		shadow_misses++;
-	masked(r, tmem, image);
-	uint64_t h = XXH64(image, sizeof(image), 0);
-	auto b = blobs.find(h);
-	if (b == blobs.end())
+	int blob = -1;
+	bool same = true;
+	if (!fed_back)
 	{
-		b = blobs.emplace(h, uint32_t(blobs.size())).first;
-		fwrite(image, 1, sizeof(image), f_tmem);
-		fflush(f_tmem);
+		uint8_t tmem[0x1000];
+		read_tmem(fe, device, tmem);
+		same = !memcmp(tmem, shadow, sizeof(tmem));
+		if (!same)
+			shadow_misses++;
+		masked(r, tmem, image);
+		uint64_t h = XXH64(image, sizeof(image), 0);
+		auto b = blobs.find(h);
+		if (b == blobs.end())
+		{
+			b = blobs.emplace(h, uint32_t(blobs.size())).first;
+			fwrite(image, 1, sizeof(image), f_tmem);
+			fflush(f_tmem);
+		}
+		blob = int(b->second);
 	}
-	Meta m = meta_of(tiles[tile]);
 	bool ci4 = m.size == 0;
 	uint32_t tlut_first = ci4 ? m.palette * 16 : 0;
-	fprintf(f_draws, "%016llx\t%u\t%02x\t%u\t%u\t%08x\t%08x\t%06x\t%06x\t%08x\t%08x\t%u\t%u\t%06x\t%06x\t%u\t%u\t%u\t%u\t%u\n",
+	fprintf(f_draws, "%016llx\t%u\t%02x\t%u\t%u\t%08x\t%08x\t%06x\t%06x\t%08x\t%08x\t%d\t%u\t%06x\t%06x\t%u\t%u\t%u\t%u\t%u\n",
 	        (unsigned long long)key, frame, op, tile, role, tiles[tile].w0, tiles[tile].w1, tiles[tile].lo,
-	        tiles[tile].hi, other_modes[0], other_modes[1], b->second, same ? 1 : 0, word_src[(m.offset >> 3) & 511],
+	        tiles[tile].hi, other_modes[0], other_modes[1], blob, same ? 1 : 0, src,
 	        word_src[256 + tlut_first], tlut_run(tlut_first, ci4 ? 16 : 256), r.lo, r.hi, r.tlut_lo, r.tlut_hi);
 	fflush(f_draws);
 }
@@ -505,6 +534,8 @@ void init(uint8_t *rdram, uint32_t rdram_size)
 	usage.clear();
 	blobs.clear();
 	loads.clear();
+	targets.clear();
+	target_bytes = 0;
 	reads = shadow_misses = 0;
 	if (dump)
 	{
@@ -588,6 +619,24 @@ void command(CommandProcessor &fe, Device &device, const uint32_t *w)
 		t.w0 = w[0];
 		t.w1 = w[1];
 		tile_key_valid[(w[1] >> 24) & 7] = false;
+		break;
+	}
+	case 0x3e: case 0x3f:
+	{
+		// A colour image's extent is its width by 480 lines at most; a depth image is as big.
+		uint32_t addr = w[1] & 0x00ffffffu;
+		if (op == 0x3f)
+			target_bytes = ((w[0] & 0x3ff) + 1) * 480 * (((w[0] >> 19) & 3) == 3 ? 4 : 2);
+		bool known = false;
+		for (auto &f : targets)
+			if (f.first == addr)
+			{
+				known = true;
+				if (f.second < addr + target_bytes)
+					f.second = addr + target_bytes;
+			}
+		if (!known)
+			targets.emplace_back(addr, addr + target_bytes);
 		break;
 	}
 	case 0x3c:
