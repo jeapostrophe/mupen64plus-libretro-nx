@@ -61,7 +61,8 @@
 #define AOT_EMIT 2
 #define AOT_LOAD 3
 #define AOT_INTERP 4
-#define AOT_IMAGE_ONLY(m) ((m)==AOT_LOAD||(m)==AOT_INTERP) // no code cache: blocks come from the image
+#define AOT_BLOCKS 5
+#define AOT_IMAGE_ONLY(m) ((m)>=AOT_LOAD) // no code cache: blocks come from the image
 #define AOT_INTERPRET 2 // new_recompile_block's: the image lacks it, aot_interp_entry interprets it
 #if NEW_DYNAREC == NEW_DYNAREC_ARM64
 static int aot_mode;
@@ -92,8 +93,14 @@ static void aot_block_compiled(int addr, uintptr_t beginning);
 #endif
 #if NEW_DYNAREC == NEW_DYNAREC_ARM64 && defined(RT_TRACE)
 static int aot_decode_only; // a compile stops after pass 2, whose results aot_decode's callers read
+static int aot_checking;    // a block run by itself (arm64/aot_check.c): each way out of it ends there
+static void *aot_check_left(u_int vaddr);
+static void aot_check_interrupt(void);
 #else
 #define aot_decode_only 0
+#define aot_checking 0
+#define aot_check_left(vaddr) NULL
+#define aot_check_interrupt() ((void)0)
 #endif
 
 #if defined(__APPLE__)
@@ -2666,6 +2673,7 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
 
 static void *dynamic_linker_impl(void * src, u_int vaddr)
 {
+  if(aot_checking) return aot_check_left(vaddr);
   assert((vaddr&1)==0);
   struct r4300_core* r4300 = &g_dev.r4300;
   struct ll_entry *head;
@@ -2847,6 +2855,7 @@ void *get_addr(u_int vaddr)
 // Look up address in hash table first
 void *get_addr_ht(u_int vaddr)
 {
+  if(aot_checking) return aot_check_left(vaddr);
   struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
   if(ht_bin[0]&&ht_bin[0]->vaddr==vaddr) return (void *)(((intptr_t)ht_bin[0]->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
   if(ht_bin[1]&&ht_bin[1]->vaddr==vaddr) return (void *)(((intptr_t)ht_bin[1]->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
@@ -3189,6 +3198,7 @@ void* cop1_unusable(void)
 
 void dynarec_gen_interrupt(void)
 {
+    if(aot_checking) { aot_check_interrupt(); return; }
     struct r4300_core* r4300 = &g_dev.r4300;
     struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state;
     cp0_update_count(r4300);

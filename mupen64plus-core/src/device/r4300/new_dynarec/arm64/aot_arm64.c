@@ -26,6 +26,8 @@
  * - "emit": makes the image `image`.code and .meta from the game's ROM (aot_rom.c), compiling into
  *   plain RW memory, never executed, then exits the process. `log` names a file for the list of
  *   entries it found, `corrupt` one block to compile wrongly on purpose (aot_emit_block).
+ * - "check": "load", but instead of the game each of the image's entries is run beside the interpreter
+ *   (aot_check.c), then the process exits.
  * The image format and its checks are aot_image_header's.
  *
  * A build that cannot map executable memory (iOS: AOT_CAN_JIT 0) runs the dynarec from an image
@@ -163,7 +165,8 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
 #ifdef RT_TRACE
     else if(!strcmp(mode,"shape")) m=AOT_SHAPE;
     else if(!strcmp(mode,"emit")) m=AOT_EMIT;
-    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit",mode);
+    else if(!strcmp(mode,"check")) m=AOT_BLOCKS;
+    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit, check",mode);
 #else
     else AOT_CHECK(0,"the mode %s is neither load nor interp, the only ones a build without RT_TRACE has",mode);
 #endif
@@ -393,7 +396,7 @@ static FILE *aot_log; static char *aot_log_path; // shape: the compile log
 
 static void aot_report(const char *when)
 {
-  static const char *const name[]={"off","shape","emit","load","interp"};
+  static const char *const name[]={"off","shape","emit","load","interp","check"};
   if(aot_mode==AOT_OFF) return;
   fprintf(stderr,"new_dynarec AOT (%s, %s): %lu compiled, %lu cache wraps, %lu installed, %lu missed, %lu orphan stubs\n",
     name[aot_mode],when,aot_stats.compiled,aot_stats.wraps,aot_stats.installs,aot_stats.misses,aot_stats.orphans);
@@ -507,6 +510,12 @@ static void aot_block_compiled(int addr, uintptr_t beginning)
 }
 
 static void aot_emit_all(void);
+static void aot_check_image(void);
+static int aot_check_step(u_int iw);
+static void aot_check_drop(int why);
+static int aot_check_at_end(u_int pc);
+#define AOT_DROP_TRAP 5
+#define AOT_CHECK_TRAP() do { if(aot_checking) aot_check_drop(AOT_DROP_TRAP); } while(0)
 #else
 static void aot_compile_begin(u_int **psource) { (void)psource; } // load compiles nothing
 static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean)
@@ -515,6 +524,9 @@ static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean)
 }
 static void aot_note_block_end(u_char *end) { (void)end; }
 static void aot_block_compiled(int addr, uintptr_t beginning) { (void)addr; (void)beginning; }
+#define aot_check_step(iw) 0
+#define aot_check_at_end(pc) 0
+#define AOT_CHECK_TRAP() ((void)0)
 #endif
 
 /**** load: the image ****/
@@ -652,6 +664,9 @@ static void aot_init(void)
     char why[512];
     // new_dynarec_aot_admits opened it, and a reset finds it open still
     AOT_CHECK(!aot_open_image(aot_cfg.image,why,sizeof why),"%s: %s",aot_cfg.image,why);
+#ifdef RT_TRACE
+    if(aot_mode==AOT_BLOCKS) aot_check_image();
+#endif
     aot_vm_report("image loaded");
   }
 }
@@ -838,6 +853,7 @@ static int aot_interp_one(u_int pc, u_int iw, int k, int ds)
   const struct r4300_idec *idec=r4300_get_idec(iw);
   int cpo=(int)CLOCK_DIVIDER;
   aot_stats.interp_insns++;
+  if(aot_checking&&aot_check_step(iw)) return 0;
   switch(idec->opcode) {
   case R4300_OP_MTC0: { // MTC0_new, as cop0_assemble calls it
     u_int copr=(iw>>11)&0x1f;
@@ -926,6 +942,7 @@ void *aot_interp_run(void)
     pc+=4; k=1; // on in the same block
   }
   for(;;) {
+    if(aot_checking&&k&&aot_check_at_end(pc)) { st->cycle_count+=cpo*k; AOT_INTERP_LEAVE(pc); } // the block falls through
     u_int iw=aot_fetch(pc,&ok);
     if(!ok) { st->cycle_count+=cpo*k; AOT_INTERP_LEAVE(pc); } // get_addr_ht raises the TLB miss
     AOT_INTERP_COP1(pc,k,0);
@@ -960,11 +977,13 @@ void *aot_interp_run(void)
     case R4300_OP_BC1TL: likely=1; /* fall through */
     case R4300_OP_BC1T: take=(*r4300_cp1_fcr31(&r4300->cp1)&FCR31_CMP_BIT)!=0; break;
     case R4300_OP_ERET: // cop0_assemble: the count at k, then jump_eret
+      AOT_CHECK_TRAP();
       aot_stats.interp_insns++;
       st->cycle_count+=cpo*k;
       st->fake_pc=saved;
       return ERET_new();
     case R4300_OP_SYSCALL: // syscall_assemble: the count at k, then jump_syscall
+      AOT_CHECK_TRAP();
       aot_stats.interp_insns++;
       st->cycle_count+=cpo*k;
       st->pcaddr=pc;
@@ -1019,4 +1038,5 @@ void *aot_interp_run(void)
 
 #ifdef RT_TRACE
 #include "aot_rom.c"
+#include "aot_check.c"
 #endif

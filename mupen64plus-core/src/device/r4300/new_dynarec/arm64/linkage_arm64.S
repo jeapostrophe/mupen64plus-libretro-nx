@@ -337,6 +337,29 @@ GLOBAL_FUNCTION(new_dyna_start):
     ldr    w20, [x29, #fp_cycle_count]
     br     x0
 
+#ifdef RT_TRACE
+/* retro-trainer RT-132: one block run by itself (aot_check.c). Entered as new_dyna_start enters the
+   first, x0 its code; every way out of it leads to aot_check_leave, or to new_dyna_stop by the stop flag. */
+GLOBAL_FUNCTION(aot_check_enter):
+    adrp   x16, PAGE(g_dev)
+    add    x16, x16, PAGEOFF(g_dev)
+    movl   x1, (device_r4300_new_dynarec_hot_state_dynarec_local + saved_context)
+    add    x16, x16, x1
+    stp    x19,x20,[x16,#0]
+    stp    x21,x22,[x16,#16]
+    stp    x23,x24,[x16,#32]
+    stp    x25,x26,[x16,#48]
+    stp    x27,x28,[x16,#64]
+    stp    x29,x30,[x16,#80]
+    sub    x29, x16, #saved_context
+    ldr    w20, [x29, #fp_cycle_count]
+    br     x0
+
+GLOBAL_FUNCTION(aot_check_leave):
+    str    w20, [x29, #fp_cycle_count]
+    b      new_dyna_stop
+#endif
+
 GLOBAL_FUNCTION(breakpoint):
     brk 0
     ret
