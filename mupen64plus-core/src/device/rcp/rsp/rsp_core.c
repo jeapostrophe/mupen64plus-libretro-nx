@@ -22,6 +22,9 @@
 #include "rsp_core.h"
 
 #include <string.h>
+#ifdef __APPLE__
+#include <time.h>
+#endif
 
 #include "device/memory/memory.h"
 #include "device/r4300/r4300_core.h"
@@ -322,6 +325,40 @@ void write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t ma
     masked_write(&sp->regs2[reg], value, mask);
 }
 
+/* retro-trainer PLAN RT-150: the CPU time this thread spent in the RSP plugin, a task at a time. On Apple alone:
+ * elsewhere nothing is timed. */
+static uint64_t rsp_times[RSP_TIMES];
+
+int rsp_task_times(uint64_t out[RSP_TIMES])
+{
+#ifdef __APPLE__
+    memcpy(out, rsp_times, sizeof(rsp_times));
+    return 1;
+#else
+    (void)out;
+    return 0;
+#endif
+}
+
+void rsp_task_times_reset(void)
+{
+    memset(rsp_times, 0, sizeof(rsp_times));
+}
+
+/* The plugin may come back before the task's end, to be called again for the rest: the task counts when it ends */
+static void run_rsp_task(struct rsp_core* sp, int kind)
+{
+#ifdef __APPLE__
+    uint64_t began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    rsp.doRspCycles(0xffffffff);
+    rsp_times[2 * kind] += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began;
+    rsp_times[2 * kind + 1] += (sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) != 0;
+#else
+    (void)sp; (void)kind;
+    rsp.doRspCycles(0xffffffff);
+#endif
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
@@ -337,7 +374,7 @@ void do_SP_Task(struct rsp_core* sp)
 #if defined(PROFILE)
         timed_section_start(TIMED_SECTION_GFX);
 #endif
-        rsp.doRspCycles(0xffffffff);
+        run_rsp_task(sp, RSP_TIME_GRAPHICS);
 #if defined(PROFILE)
         timed_section_end(TIMED_SECTION_GFX);
 #endif
@@ -365,7 +402,7 @@ void do_SP_Task(struct rsp_core* sp)
 #if defined(PROFILE)
         timed_section_start(TIMED_SECTION_AUDIO);
 #endif
-        rsp.doRspCycles(0xffffffff);
+        run_rsp_task(sp, RSP_TIME_AUDIO);
 #if defined(PROFILE)
         timed_section_end(TIMED_SECTION_AUDIO);
 #endif
@@ -376,7 +413,7 @@ void do_SP_Task(struct rsp_core* sp)
     else
     {
         sp->regs2[SP_PC_REG] &= 0xfff;
-        rsp.doRspCycles(0xffffffff);
+        run_rsp_task(sp, RSP_TIME_OTHER);
         sp->regs2[SP_PC_REG] |= save_pc;
 
         sp_delay_time = 0;

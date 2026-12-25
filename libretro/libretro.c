@@ -41,6 +41,7 @@
 #include "api/m64p_frontend.h"
 #include "api/m64p_types.h"
 #include "device/r4300/r4300_core.h"
+#include "device/rcp/rsp/rsp_core.h"
 #ifdef NEW_DYNAREC
 #include "device/r4300/new_dynarec/new_dynarec.h"
 #endif
@@ -1979,6 +1980,7 @@ bool retro_load_game(const struct retro_game_info *game)
 
     glsm_ctx_params_t params = {0};
     format_saved_memory();
+    rsp_task_times_reset();
 
     update_variables(true);
 
@@ -2400,4 +2402,11 @@ RETRO_API int rt_aot_counts(uint64_t out[3])
    (void)out;
    return 0;
 #endif
+}
+
+/* What the RSP's tasks have cost since the game loaded (rsp_core.h, rsp_task_times), for the same line
+   (retro-trainer's RSP_TIMES_SYMBOL). 0 where the core does not time them. Not part of the libretro API. */
+RETRO_API int rt_rsp_times(uint64_t out[6])
+{
+   return rsp_task_times(out);
 }

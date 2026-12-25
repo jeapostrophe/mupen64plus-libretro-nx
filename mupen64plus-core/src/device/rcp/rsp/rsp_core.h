@@ -138,6 +138,13 @@ void write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t ma
 
 void do_SP_Task(struct rsp_core* sp);
 
+/* retro-trainer PLAN RT-150: what running RSP tasks has cost since the last reset (each game's load): for
+ * graphics tasks, audio tasks and the rest, the CPU nanoseconds and then how many ended. A graphics task's time holds the
+ * RDP commands it hands over, and not a wait for the GPU. 0, and out untouched, where nothing is timed. */
+enum { RSP_TIME_GRAPHICS, RSP_TIME_AUDIO, RSP_TIME_OTHER, RSP_TIMES = 6 };
+int rsp_task_times(uint64_t out[RSP_TIMES]);
+void rsp_task_times_reset(void);
+
 void rsp_interrupt_event(void* opaque);
 void rsp_end_of_dma_event(void* opaque);
 
