@@ -27,6 +27,7 @@
  *   wrongly on purpose (aot_emit_all).
  * - "hybrid": "shape" with the image of "load" installed first, a miss compiled by the JIT and
  *   counted (and logged to `log`): a measurement of an image on a run it was not made from.
+ * - "find": lists the entries the game's ROM has (aot_rom.c) to `log`, then exits the process.
  * The image format and its checks are aot_image_header's.
  *
  * A build that cannot map executable memory (iOS: AOT_CAN_JIT 0) runs the dynarec from an image
@@ -163,7 +164,8 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
     else if(!strcmp(mode,"shape")) m=AOT_SHAPE;
     else if(!strcmp(mode,"emit")) m=AOT_EMIT;
     else if(!strcmp(mode,"hybrid")) m=AOT_HYBRID;
-    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit, hybrid",mode);
+    else if(!strcmp(mode,"find")) m=AOT_FIND;
+    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit, hybrid, find",mode);
 #else
     else AOT_CHECK(0,"the mode %s is neither load nor interp, the only ones a build without RT_TRACE has",mode);
 #endif
@@ -196,7 +198,7 @@ static void aot_init_mode(void)
 // emit writes plain RW memory and load and interp run only the image: neither maps the MAP_JIT cache
 static int aot_maps_no_cache(void)
 {
-  return aot_mode==AOT_EMIT||AOT_IMAGE_ONLY(aot_mode);
+  return aot_mode==AOT_EMIT||aot_mode==AOT_FIND||AOT_IMAGE_ONLY(aot_mode);
 }
 
 static u_int aot_flags_now(void)
@@ -398,7 +400,7 @@ static FILE *aot_log; static char *aot_log_path; // shape, hybrid: the compile l
 
 static void aot_report(const char *when)
 {
-  static const char *const name[]={"off","shape","hybrid","emit","load","interp"};
+  static const char *const name[]={"off","shape","hybrid","emit","load","interp","find"};
   if(aot_mode==AOT_OFF) return;
   fprintf(stderr,"new_dynarec AOT (%s, %s): %lu compiled, %lu cache wraps, %lu installed, %lu missed, %lu passed over for their compile flags, %lu lookahead differs, %lu orphan stubs\n",
     name[aot_mode],when,aot_stats.compiled,aot_stats.wraps,aot_stats.installs,aot_stats.misses,aot_stats.flag_differs,aot_stats.lookahead,aot_stats.orphans);
@@ -466,7 +468,7 @@ static void aot_compile_begin(u_int **psource)
 {
   if(aot_mode==AOT_OFF) return;
   aot_clear_compiler_state();
-  if(aot_mode==AOT_EMIT) *psource=aot_emit_source; // the logged words, not guest memory
+  if(aot_mode==AOT_EMIT||aot_decode_only) *psource=aot_emit_source; // the logged words or the ROM's, not guest memory
   else aot_compile_flags=aot_flags_now(); // emit sets them from the log
 }
 
@@ -563,6 +565,8 @@ static void aot_block_compiled(int addr, uintptr_t beginning)
     aot_out_blocks++;
   }
 }
+
+static void aot_find_all(void);
 
 /* emit: one block a shape log lists, as the record the log wrote */
 struct aot_record { u_int addr, slen, flags, code_len, nentries; uint64_t code_hash, key; u_int *words; };
@@ -803,6 +807,7 @@ static void aot_init(void)
 #ifdef RT_TRACE
   if(aot_mode==AOT_SHAPE||aot_mode==AOT_HYBRID) aot_open_log(aot_cfg.log);
   if(aot_mode==AOT_EMIT) aot_emit_all();
+  if(aot_mode==AOT_FIND) aot_find_all();
 #endif
   if(AOT_IMAGE_ONLY(aot_mode)||aot_mode==AOT_HYBRID) {
     char why[512];
@@ -1183,3 +1188,13 @@ void *aot_interp_run(void)
 #undef AOT_INTERP_COP1
 #undef AOT_INTERP_LEAVE
 }
+
+#ifdef RT_TRACE
+// the game's ROM, as the core holds it: each word in the host's order, as RDRAM's are
+static const u_int *aot_rom(void)
+{
+  return (const u_int*)mem_base_u32(g_mem_base,MM_CART_ROM);
+}
+
+#include "aot_rom.c"
+#endif

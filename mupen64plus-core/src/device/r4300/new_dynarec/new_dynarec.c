@@ -62,6 +62,7 @@
 #define AOT_EMIT 3
 #define AOT_LOAD 4
 #define AOT_INTERP 5
+#define AOT_FIND 6
 #define AOT_IMAGE_ONLY(m) ((m)==AOT_LOAD||(m)==AOT_INTERP) // no code cache: blocks come from the image
 #define AOT_INTERPRET 2 // new_recompile_block's: the image lacks it, aot_interp_entry interprets it
 #if NEW_DYNAREC == NEW_DYNAREC_ARM64
@@ -90,6 +91,11 @@ static void aot_block_compiled(int addr, uintptr_t beginning);
 #define aot_note_entry(vaddr, reg32, dirty, clean, ht_replace) ((void)0)
 #define aot_note_block_end(end) ((void)0)
 #define aot_block_compiled(addr, beginning) ((void)0)
+#endif
+#if NEW_DYNAREC == NEW_DYNAREC_ARM64 && defined(RT_TRACE)
+static int aot_decode_only; // a compile stops after pass 2, whose results aot_decode's callers read
+#else
+#define aot_decode_only 0
 #endif
 
 #if defined(__APPLE__)
@@ -8855,7 +8861,7 @@ void new_dynarec_init(void)
 #else /*DYNAMIC_CACHE_ADDR*/
   if(AOT_IMAGE_ONLY(aot_mode)) {
     base_addr = base_addr_rx = NULL; // nothing is compiled: blocks come from the image
-  } else if(aot_mode==AOT_EMIT) {
+  } else if(aot_mode==AOT_EMIT||aot_mode==AOT_FIND) {
     // the re-emitted blocks are only ever written and copied out, never run: plain RW memory
     base_addr = mmap (NULL, 1<<TARGET_SIZE_2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     base_addr_rx = base_addr;
@@ -9601,6 +9607,7 @@ static int new_recompile_block_impl(int addr)
   /* Pass 2 - Register dependencies and branch targets */
 
   unneeded_registers(0,slen-1,0);
+  if(aot_decode_only) return 0;
 
   /* Pass 3 - Register allocation */
 
