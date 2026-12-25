@@ -103,8 +103,17 @@ static void (*aot_report_cb)(int admitted, const char *detail); // new_dynarec_a
 
 static struct {
   unsigned long flag_differs, compiled, wraps, installs, misses, lookahead, orphans, emit_skipped, emit_differs;
-  unsigned long interp_runs, interp_insns, interp_addrs; // interp: entries, instructions, distinct miss addresses
+  unsigned long interp_runs, interp_insns; // interp: entries, instructions
 } aot_stats;
+
+/* What the open image has done since its game loaded, for the frontend (new_dynarec_aot_counts).
+ * aot_stats counts one run of the dynarec, and a block again each time it is installed (a state
+ * load, or a write to its page, drops it), so the distinct ones are kept here. */
+static struct {
+  int admitted;
+  uint64_t found, missed, interpreted;
+  u_char *installed; // by place in aot_blocks
+} aot_game;
 
 static char *aot_strdup(const char *s)
 {
@@ -115,6 +124,18 @@ static char *aot_strdup(const char *s)
 }
 
 static void aot_release_image(void);
+
+int new_dynarec_aot_admitted(void)
+{
+  return aot_game.admitted;
+}
+
+int new_dynarec_aot_counts(uint64_t out[3])
+{
+  if(!aot_game.admitted) return 0;
+  out[0]=aot_game.found; out[1]=aot_game.missed; out[2]=aot_game.interpreted;
+  return 1;
+}
 
 /* 32 hex digits into 16 bytes, dashes skipped: an LC_UUID as otool prints it ("8-4-4-4-12"), or an
  * MD5 as ROM_SETTINGS holds it; 0 when it is not one */
@@ -382,8 +403,8 @@ static void aot_report(const char *when)
   fprintf(stderr,"new_dynarec AOT (%s, %s): %lu compiled, %lu cache wraps, %lu installed, %lu missed, %lu passed over for their compile flags, %lu lookahead differs, %lu orphan stubs\n",
     name[aot_mode],when,aot_stats.compiled,aot_stats.wraps,aot_stats.installs,aot_stats.misses,aot_stats.flag_differs,aot_stats.lookahead,aot_stats.orphans);
   if(aot_mode==AOT_INTERP)
-    fprintf(stderr,"new_dynarec AOT (interp, %s): %lu interpreter entries, %lu instructions interpreted, %lu distinct addresses missed\n",
-      when,aot_stats.interp_runs,aot_stats.interp_insns,aot_stats.interp_addrs);
+    fprintf(stderr,"new_dynarec AOT (interp, %s): %lu interpreter entries, %lu instructions interpreted; since the game loaded %llu distinct blocks found, %llu distinct addresses missed\n",
+      when,aot_stats.interp_runs,aot_stats.interp_insns,(unsigned long long)aot_game.found,(unsigned long long)aot_game.missed);
   if(aot_log) fflush(aot_log);
   aot_vm_report(when);
 }
@@ -735,6 +756,8 @@ static int aot_open_image(const char *path, char *why, size_t n)
   aot_nblocks=h.nblocks;
   qsort(aot_blocks,aot_nblocks,sizeof *aot_blocks,aot_block_cmp);
   aot_image_path=aot_strdup(path);
+  aot_game.installed=(u_char*)calloc(aot_nblocks?aot_nblocks:1,1);
+  AOT_CHECK(aot_game.installed,"out of memory");
   {
     char cu[37];
     aot_format_uuid(h.emit_uuid,cu);
@@ -749,6 +772,8 @@ refuse:
 
 static void aot_release_image(void)
 {
+  aot_interp_release();
+  free(aot_game.installed); memset(&aot_game,0,sizeof aot_game);
   free(aot_blocks); aot_blocks=NULL; aot_nblocks=0; aot_code=NULL;
   free(aot_image_path); aot_image_path=NULL;
   if(aot_lib) { dlclose(aot_lib); aot_lib=NULL; }
@@ -766,6 +791,7 @@ int new_dynarec_aot_admits(void)
   int admitted=0;
   if(!aot_cfg.image) snprintf(why,sizeof why,"no image is configured");
   else admitted=!aot_open_image(aot_cfg.image,why,sizeof why);
+  aot_game.admitted=admitted;
   if(!admitted) fprintf(stderr,"new_dynarec AOT: refused %s: %s; the cached interpreter runs instead\n",aot_cfg.image?aot_cfg.image:"(none)",why);
   if(aot_report_cb) aot_report_cb(admitted,why); // on admission, why is the load's own line
   return admitted;
@@ -791,7 +817,6 @@ static void aot_init(void)
 static void aot_cleanup(void)
 {
   aot_report("end of run");
-  aot_interp_release();
   memset(&aot_stats,0,sizeof aot_stats);
 }
 
@@ -834,6 +859,7 @@ static int aot_install(int addr)
       }
       protect_block_pages(start,len);
       aot_stats.installs++;
+      if(!aot_game.installed[b-aot_blocks]) { aot_game.installed[b-aot_blocks]=1; aot_game.found++; }
       return 0;
     }
   }
@@ -895,13 +921,13 @@ static void *aot_interpret_entry(int r)
 }
 
 /* Each distinct miss address is logged once. aot_stats.misses counts every lookup that fell to the
- * interpreter (executions, not blocks), interp_addrs the distinct addresses. The set holds addr+1,
+ * interpreter (executions, not blocks), aot_game.missed the distinct addresses. The set holds addr+1,
  * so 0 marks an empty slot and a miss at vaddr 0 is still a key. */
 static u_int *aot_interp_seen; static u_int aot_interp_seen_cap;
 static void aot_interp_missed(u_int addr)
 {
   aot_interp_pc=addr;
-  if(aot_stats.interp_addrs*2>=aot_interp_seen_cap) {
+  if(aot_game.missed*2>=aot_interp_seen_cap) {
     u_int cap=aot_interp_seen_cap?aot_interp_seen_cap*2:1024, *t=(u_int*)calloc(cap,4), k;
     AOT_CHECK(t,"out of memory");
     for(k=0;k<aot_interp_seen_cap;k++) if(aot_interp_seen[k]) {
@@ -914,7 +940,7 @@ static void aot_interp_missed(u_int addr)
   u_int key=addr+1, h=(key*2654435761u)&(aot_interp_seen_cap-1);
   while(aot_interp_seen[h]) { if(aot_interp_seen[h]==key) return; h=(h+1)&(aot_interp_seen_cap-1); }
   aot_interp_seen[h]=key;
-  aot_stats.interp_addrs++;
+  aot_game.missed++;
   fprintf(stderr,"new_dynarec AOT interp: miss at %08x, interpreted\n",addr);
 }
 
@@ -1041,6 +1067,7 @@ void *aot_interp_run(void)
   u_int pc=aot_interp_pc, next;
   int k=0, ok, stop;
   aot_stats.interp_runs++;
+  aot_game.interpreted++;
 #define AOT_INTERP_LEAVE(to) do { st->fake_pc=saved; return get_addr_ht(to); } while(0)
 #define AOT_INTERP_COP1(at,kk,dsflag) do { /* do_cop1stub, then fp_exception */ \
     if(aot_is_cop1(iw)&&!(st->cp0_regs[CP0_STATUS_REG]&CP0_STATUS_CU1)) { \

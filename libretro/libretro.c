@@ -2387,3 +2387,17 @@ void event_set_gameshark(int active)
     // notify front-end application that gameshark button state has changed
     StateChanged(M64CORE_INPUT_GAMESHARK, GamesharkActive);
 }
+
+/* What the admitted AOT image (new_dynarec/arm64/aot_arm64.c) has done since the game loaded, for the
+   line retro-trainer logs at each run's end (its emulator.rs, AOT_COUNTS_SYMBOL): the image's distinct
+   blocks installed, the distinct addresses it lacked, the times the interpreter ran for those. 0, and
+   `out` untouched, while no image is admitted. Not part of the libretro API. */
+RETRO_API int rt_aot_counts(uint64_t out[3])
+{
+#ifdef NEW_DYNAREC
+   return new_dynarec_aot_counts(out);
+#else
+   (void)out;
+   return 0;
+#endif
+}

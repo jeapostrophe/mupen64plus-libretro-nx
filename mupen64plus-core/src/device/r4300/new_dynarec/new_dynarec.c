@@ -12119,4 +12119,6 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
 }
 int new_dynarec_aot_admits(void) { return 1; }
 void new_dynarec_aot_set_report(void (*report)(int admitted, const char *detail)) { (void)report; }
+int new_dynarec_aot_admitted(void) { return 0; }
+int new_dynarec_aot_counts(uint64_t out[3]) { (void)out; return 0; }
 #endif
