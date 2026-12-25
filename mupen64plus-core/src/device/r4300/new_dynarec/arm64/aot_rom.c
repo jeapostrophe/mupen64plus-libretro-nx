@@ -1,6 +1,7 @@
 /* retro-trainer PLAN RT-132: a game's AOT image made from its ROM alone, with no run of the game
- * behind it: so far the finder. aot_arm64.c includes this file, in an RT_TRACE build only. The "find" mode lists
- * every *entry* (an address in a block that code outside it may jump to) and exits the process.
+ * behind it. aot_arm64.c includes this file, in an RT_TRACE build only. The "emit" mode finds every
+ * *entry* (an address in a block that code outside it may jump to), compiles blocks until each has one
+ * and writes them.
  *
  * Where the code is. The ROM header names where the main program is loaded and starts. A game that
  * loads more code as it runs has a table of what it loads: rows of five words (its place in the ROM, its
@@ -22,7 +23,12 @@
  *   Count, where an interrupt it let in returns.
  * An address found in one segment may lead into any other that can be in memory with it, which is any
  * loaded at another address.
- */
+ *
+ * Homes. In each segment the entries are taken in address order, and one that no block compiled so far
+ * can be entered at starts a block. An entry's home is the first block that can be entered at it, so it is
+ * a function of the ROM alone and there is one. (The compiler *restricts* some entries: they expect a
+ * register to hold a 32-bit value, which an ordinary jump can't promise. Such an address starts a block of
+ * its own.) */
 
 enum { AOT_FLOW=1, AOT_BUILT, AOT_DATA, AOT_GAP, AOT_FLOAT, AOT_STATUS, AOT_WHYS };
 static const char *const aot_why_name[AOT_WHYS]={"","flow","built","data","gap","float","status"};
@@ -34,8 +40,18 @@ static struct aot_seg {
   int alone;
   const u_int *words;      // at v
   u_char *why, *run;       // by word of its code: how it was found an entry; found code runs over it
+  u_int *home;             // the number of its home block + 1
 } aot_segs[AOT_SEGS];
 static int aot_nsegs;
+
+/* M64P_AOT_RED=<name>: a fault made on purpose, which the checks must name */
+static int aot_red(const char *name)
+{
+  const char *red=getenv("M64P_AOT_RED");
+  return red&&!strcmp(red,name);
+}
+
+static u_int aot_emit_buffer[MAXBLOCK+64];
 
 /* The compiler's passes 1 and 2 on the block at addr, whose words are `words`: slen, itype, source, ba, rt1, bt and
  * unneeded_reg are then that block's */
@@ -61,8 +77,8 @@ static struct aot_seg *aot_add_seg(const char *name, u_int rom, u_int v, u_int t
   u_int n=(text-v)/4;
   snprintf(s->name,sizeof s->name,"%s",name);
   s->rom=rom; s->v=v; s->text=text; s->end=end; s->alone=alone; s->words=aot_rom()+rom/4;
-  s->why=(u_char*)calloc(n,2);
-  AOT_CHECK(s->why,"out of memory");
+  s->why=(u_char*)calloc(n,2); s->home=(u_int*)calloc(n,4);
+  AOT_CHECK(s->why&&s->home,"out of memory");
   s->run=s->why+n;
   return s;
 }
@@ -245,13 +261,117 @@ static void aot_write_found(const char *path)
   fclose(f);
 }
 
-static void aot_find_all(void)
+/**** the image being written ****/
+static struct aot_out { char *p; size_t n, cap; } aot_out_code, aot_out_blocks, aot_out_index;
+
+static void aot_append(struct aot_out *o, const void *p, size_t n)
 {
-  AOT_CHECK(aot_cfg.log,"find needs a file to write its list to");
-  using_tlb=0; stop_after_jal=1; // as an image's blocks are compiled
+  if(o->n+n>o->cap) {
+    o->cap=(o->n+n)*2;
+    o->p=(char*)realloc(o->p,o->cap);
+    AOT_CHECK(o->p,"out of memory");
+  }
+  memcpy(o->p+o->n,p,n);
+  o->n+=n;
+}
+
+/* Compile the block at word k of the segment, add it to the image and make it the home of each entry of its that has none */
+static void aot_emit_block(int seg, u_int k)
+{
+  struct aot_seg *s=&aot_segs[seg];
+  u_int x=s->v+4*k, number=(u_int)(aot_out_blocks.n/sizeof(struct aot_block));
+  int i, n;
+  // the compiler sees the block's own words, the one after them, and zeros: no code depends on what follows
+  aot_decode(x,s->words+k);
+  n=slen;
+  memset(aot_emit_buffer,0,sizeof aot_emit_buffer);
+  memcpy(aot_emit_buffer,s->words+k,(size_t)(n+1)*4);
+  if(aot_cfg.corrupt==x) { // a red receipt for the comparisons: the block's first ADDIU that writes a register adds one more
+    for(i=0;i<n&&!(aot_emit_buffer[i]>>26==0x09&&(aot_emit_buffer[i]>>16&0x1f));i++);
+    AOT_CHECK(i<n,"the block at %08x holds no ADDIU to corrupt",x);
+    aot_emit_buffer[i]=(aot_emit_buffer[i]&0xffff0000)|((aot_emit_buffer[i]+1)&0xffff);
+    fprintf(stderr,"new_dynarec AOT emit: corrupting %08x: word %d %08x -> %08x, on purpose\n",x,i,s->words[k+(u_int)i],aot_emit_buffer[i]);
+  }
+  aot_emit_source=aot_emit_buffer;
+  aot_entry_count=0;
+  AOT_CHECK(new_recompile_block_impl((int)x)==0&&slen==n,"%08x compiles as %d words, and decodes as %d",x,slen,n);
+  struct aot_block b={x,s->rom+4*k,(u_int)n,(u_int)aot_out_code.n,(u_int)(aot_block_end-aot_block_begin)};
+  aot_append(&aot_out_code,aot_block_begin,b.code_len);
+  aot_append(&aot_out_blocks,&b,sizeof b);
+  for(i=0;i<aot_entry_count;i++) {
+    const struct aot_entry_point *e=&aot_entries[i];
+    u_int at=(e->vaddr-s->v)/4;
+    AOT_CHECK(!(e->vaddr==x&&e->reg32),"the block at %08x can't be entered at its own start",x);
+    if(e->reg32||e->vaddr>=s->text||!s->why[at]) continue;
+    if(s->home[at]&&!(e->vaddr==x&&aot_red("two-homes"))) continue;
+    s->home[at]=number+1;
+    struct aot_entry out={e->vaddr,number,(u_int)(e->dirty-aot_block_begin),(u_int)(e->clean-aot_block_begin)};
+    aot_append(&aot_out_index,&out,sizeof out);
+  }
+}
+
+static int aot_index_cmp(const void *a, const void *b)
+{
+  const struct aot_entry *x=(const struct aot_entry *)a, *y=(const struct aot_entry *)b;
+  const struct aot_block *blocks=(const struct aot_block*)aot_out_blocks.p;
+  if(x->vaddr!=y->vaddr) return x->vaddr<y->vaddr?-1:1;
+  u_int p=aot_entry_rom(&blocks[x->block],x->vaddr), q=aot_entry_rom(&blocks[y->block],y->vaddr);
+  return p!=q?(p<q?-1:1):x->block<y->block?-1:x->block>y->block;
+}
+
+static void aot_write(const char *path, const char *what, const void *const *parts, const size_t *sizes, int n)
+{
+  char name[4096];
+  int i;
+  snprintf(name,sizeof name,"%s.%s",path,what);
+  FILE *f=fopen(name,"wb");
+  AOT_CHECK(f,"cannot write %s",name);
+  for(i=0;i<n;i++) AOT_CHECK(fwrite(parts[i],1,sizes[i],f)==sizes[i],"short write %s",name);
+  AOT_CHECK(fclose(f)==0,"short write %s",name);
+}
+
+/* Make the image aot_cfg.image (.code and .meta) from the ROM, and the list of what was found where aot_cfg.log
+ * names one, then exit the process: 0 when the image was written, 3 when its reader would refuse it, with no image left behind. */
+static void aot_emit_all(void)
+{
+  const char *outp=aot_cfg.image, *gap;
+  char path[4096], why[512], cu[37], eu[37], rm[37];
+  struct aot_image_header h;
+  u_int k, starts=0;
+  int j;
+  AOT_CHECK(outp,"emit needs an image to write");
+  snprintf(path,sizeof path,"%s.code",outp); unlink(path);
+  snprintf(path,sizeof path,"%s.meta",outp); unlink(path);
+  using_tlb=0; stop_after_jal=1; // what every block of an image is compiled for
   aot_add_segs();
   aot_find();
-  aot_write_found(aot_cfg.log);
+  if(aot_cfg.log) aot_write_found(aot_cfg.log);
+  for(j=0;j<aot_nsegs;j++) {
+    struct aot_seg *s=&aot_segs[j];
+    for(k=0;k<(s->text-s->v)/4;k++) {
+      if(!s->why[k]||(s->home[k]&&!(aot_red("two-homes")&&++starts==1000))) continue;
+      aot_emit_block(j,k);
+    }
+  }
+  qsort(aot_out_index.p,aot_out_index.n/sizeof(struct aot_entry),sizeof(struct aot_entry),aot_index_cmp);
+  AOT_CHECK(!aot_header(&h,(u_int)(aot_out_blocks.n/sizeof(struct aot_block)),(u_int)aot_out_code.n,aot_cfg.has_core_uuid?aot_cfg.core_uuid:NULL),
+    "this core has no LC_UUID or the ROM no MD5, so the image could name neither");
+  aot_layout_hash(&gap);
+  AOT_CHECK(!gap,"AOT_HOT_STATE lists no member before %s, which new_dynarec_hot_state has: add it",gap);
+  fprintf(stderr,"new_dynarec AOT emit: %d segments; %lu blocks, %lu entries, %lu bytes of code, %lu of records; compiled at %p\n",aot_nsegs,
+    (unsigned long)h.nblocks,(unsigned long)(aot_out_index.n/sizeof(struct aot_entry)),(unsigned long)aot_out_code.n,
+    (unsigned long)(sizeof h+aot_out_blocks.n+aot_out_index.n),(void*)base_addr);
+  int bad=0;
+  // the reader's own checks, on the bytes it will read
+  struct aot_out meta={0};
+  aot_append(&meta,&h,sizeof h); aot_append(&meta,aot_out_blocks.p,aot_out_blocks.n); aot_append(&meta,aot_out_index.p,aot_out_index.n);
+  if(aot_read_meta((const u_int*)meta.p,meta.n/4,&h,why,sizeof why)) { fprintf(stderr,"new_dynarec AOT emit: %s\n",why); bad=1; }
+  if(bad) { fprintf(stderr,"new_dynarec AOT emit: no image written\n"); fflush(stderr); _exit(3); }
+  aot_format_uuid(h.core_uuid,cu); aot_format_uuid(h.emit_uuid,eu); aot_format_uuid(h.rom_md5,rm);
+  const void *code[1]={aot_out_code.p}, *records[1]={meta.p};
+  aot_write(outp,"code",code,&aot_out_code.n,1);
+  aot_write(outp,"meta",records,&meta.n,1);
+  fprintf(stderr,"new_dynarec AOT emit: an image for core %s and the ROM %s, emitted by core %s\n",cu,rm,eu);
   fflush(stderr);
   _exit(0);
 }

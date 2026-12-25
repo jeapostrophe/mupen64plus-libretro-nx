@@ -1,6 +1,7 @@
 /* retro-trainer PLAN-handheld HH-23/HH-33: the arm64 dynarec's AOT form. new_dynarec.c includes
  * this file at its end, on the arm64 dynarec only, so it shares that file's statics; the shared code
- * reaches it through the aot_* hooks declared at that file's top.
+ * reaches it through the aot_* hooks declared at that file's top. An image holds every block of the
+ * game's code, made from its ROM alone (retro-trainer PLAN RT-132; aot_rom.c).
  *
  * new_dynarec_aot_configure (new_dynarec.h; libretro.c calls it, with the frontend's `rt_aot_image`
  * option or the M64P_AOT* environment) chooses a mode, which takes effect at the next
@@ -22,12 +23,9 @@
  *   extent, helpers called through the hot state's aot_imports by index, dirty stubs that name
  *   themselves PC-relatively. Such a block holds no host address, so its bytes run anywhere.
  *   `log` names the file each compiled block is logged to (aot_block_compiled).
- * - "emit": re-emits the blocks of `log` (a shape run's) into the image `image`.code and .meta in
- *   plain RW memory, never executed, then exits the process. `corrupt` names one block to re-emit
- *   wrongly on purpose (aot_emit_all).
- * - "hybrid": "shape" with the image of "load" installed first, a miss compiled by the JIT and
- *   counted (and logged to `log`): a measurement of an image on a run it was not made from.
- * - "find": lists the entries the game's ROM has (aot_rom.c) to `log`, then exits the process.
+ * - "emit": makes the image `image`.code and .meta from the game's ROM (aot_rom.c), compiling into
+ *   plain RW memory, never executed, then exits the process. `log` names a file for the list of
+ *   entries it found, `corrupt` one block to compile wrongly on purpose (aot_emit_block).
  * The image format and its checks are aot_image_header's.
  *
  * A build that cannot map executable memory (iOS: AOT_CAN_JIT 0) runs the dynarec from an image
@@ -49,26 +47,19 @@
 #include <libproc.h>
 #endif
 
-/* The compiler state a block's code depends on besides its words, as it stood when the compile
- * began: using_tlb, and stop_after_jal (a savestate carries it, and it ends a block after a JAL). */
-#define AOT_FLAG_TLB 1
-#define AOT_FLAG_STOP_AFTER_JAL 2
-#define AOT_FLAG_SETS_STOP_AFTER_JAL 4 // the compile itself set stop_after_jal (junk, a jump in a delay slot)
-#define AOT_FLAGS_KNOWN (AOT_FLAG_TLB|AOT_FLAG_STOP_AFTER_JAL|AOT_FLAG_SETS_STOP_AFTER_JAL)
-
 /* **The image format: this is its one home** (retro-trainer's cores/README.md, "AOT images", says
  * how an image is made, keyed and shipped, and cites this). The image's meta, little-endian, is
- * this header, then per block (u_int words)
- *   addr, slen, code_off, code_len, nentries, flags (AOT_FLAG_*), words[slen+1],
- *   entries[nentries] of (vaddr, reg32, dirty_off, clean_off, ht_replace),
- * and its code is the blocks' bytes, at code_off within the code. A load refuses an image unless
- * each checked field is this core's (aot_check_header, which names the first that differs, with
- * both values): */
+ * this header, then nblocks blocks (struct aot_block), then to its end the index (struct aot_entry), sorted
+ * by address and then by place in the ROM; its code is the blocks' bytes. Every block is compiled for one
+ * state of the compiler, using_tlb 0 and stop_after_jal 1 (a block ends after a call): stop_after_jal is
+ * what a start of the dynarec sets, and while an image runs it is held there (savestates.c). A load
+ * refuses an image unless each checked field is this core's (aot_check_header, which names the first that
+ * differs, with both values) and its records are whole (aot_read_meta): */
 struct aot_image_header {
   u_int magic;         /* AOT_MAGIC */
   u_int version;       /* AOT_VERSION, which fixes everything else here, the header's size too */
   u_int import_count;  /* the helpers the code calls through aot_imports[n] */
-  u_int nblocks;       /* the blocks in the meta after this header */
+  u_int nblocks;       /* the blocks in the meta after this header; the rest of it is the index */
   u_char core_uuid[16];/* the LC_UUID of the core build that may load it (emit writes the one it
                           is told, M64P_AOT_CORE_UUID, or its own) */
   u_char emit_uuid[16];/* the LC_UUID of the build that emitted it: not checked here; retro-trainer's
@@ -87,23 +78,32 @@ struct aot_image_header {
 };
 _Static_assert(sizeof(struct aot_image_header)==104,"the header's size is part of AOT_VERSION");
 #define AOT_MAGIC 0x31415452 /* "RTA1" */
-#define AOT_VERSION 3
-/* Each block's own flags are refused when they hold a bit AOT_FLAGS_KNOWN lacks, and compared with
- * the compiler state where it is installed (aot_install). */
+#define AOT_VERSION 10 /* no other core's: Dolphin's are 4 to 8, flycast's 9 */
+/* A block: its code runs wherever the guest's memory at addr holds the slen words the ROM has at rom. */
+struct aot_block { u_int addr, rom, slen, code_off, code_len; };
+/* An entry's one home: the block a jump to vaddr runs, wherever in the block that is, and where its
+ * code is entered, checking its words first (dirty_off) or not. (An address has an entry for each piece
+ * of code the game loads there, each from its own place in the ROM.) Installing a block registers the
+ * entries whose home it is and no other, so what runs at an address does not depend on what ran before. */
+struct aot_entry { u_int vaddr, block, dirty_off, clean_off; };
 
-struct aot_entry { u_int vaddr, reg32, dirty_off, clean_off, ht_replace; };
-struct aot_block {
-  u_int addr, slen, code_off, code_len, nentries, flags;
-  const u_int *words;               // slen+1: the block's words and the one its end looked at
-  const struct aot_entry *entries;
-};
+static u_int aot_entry_rom(const struct aot_block *b, u_int vaddr)
+{
+  return b->rom+(vaddr-b->addr);
+}
+
+// the game's ROM, as the core holds it: each word in the host's order, as RDRAM's are
+static const u_int *aot_rom(void)
+{
+  return (const u_int*)mem_base_u32(g_mem_base,MM_CART_ROM);
+}
 
 /* What new_dynarec_aot_configure last chose; aot_mode is its mode from new_dynarec_init on. */
 static struct { int mode; char *image, *log; u_int corrupt; int has_core_uuid; u_char core_uuid[16]; } aot_cfg;
 static void (*aot_report_cb)(int admitted, const char *detail); // new_dynarec_aot_set_report
 
 static struct {
-  unsigned long flag_differs, compiled, wraps, installs, misses, lookahead, orphans, emit_skipped, emit_differs;
+  unsigned long compiled, wraps, installs, misses, orphans;
   unsigned long interp_runs, interp_insns; // interp: entries, instructions
 } aot_stats;
 
@@ -163,9 +163,7 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
 #ifdef RT_TRACE
     else if(!strcmp(mode,"shape")) m=AOT_SHAPE;
     else if(!strcmp(mode,"emit")) m=AOT_EMIT;
-    else if(!strcmp(mode,"hybrid")) m=AOT_HYBRID;
-    else if(!strcmp(mode,"find")) m=AOT_FIND;
-    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit, hybrid, find",mode);
+    else AOT_CHECK(0,"the mode %s is none of load, interp, shape, emit",mode);
 #else
     else AOT_CHECK(0,"the mode %s is neither load nor interp, the only ones a build without RT_TRACE has",mode);
 #endif
@@ -198,12 +196,7 @@ static void aot_init_mode(void)
 // emit writes plain RW memory and load and interp run only the image: neither maps the MAP_JIT cache
 static int aot_maps_no_cache(void)
 {
-  return aot_mode==AOT_EMIT||aot_mode==AOT_FIND||AOT_IMAGE_ONLY(aot_mode);
-}
-
-static u_int aot_flags_now(void)
-{
-  return (using_tlb?AOT_FLAG_TLB:0)|(stop_after_jal?AOT_FLAG_STOP_AFTER_JAL:0);
+  return aot_mode==AOT_EMIT||AOT_IMAGE_ONLY(aot_mode);
 }
 
 /* new_dyna_start's first block: stock compiles 0xa4000040 at the cache's start and enters there;
@@ -396,14 +389,14 @@ static void aot_vm_report(const char *when)
 #endif
 }
 
-static FILE *aot_log; static char *aot_log_path; // shape, hybrid: the compile log
+static FILE *aot_log; static char *aot_log_path; // shape: the compile log
 
 static void aot_report(const char *when)
 {
-  static const char *const name[]={"off","shape","hybrid","emit","load","interp","find"};
+  static const char *const name[]={"off","shape","emit","load","interp"};
   if(aot_mode==AOT_OFF) return;
-  fprintf(stderr,"new_dynarec AOT (%s, %s): %lu compiled, %lu cache wraps, %lu installed, %lu missed, %lu passed over for their compile flags, %lu lookahead differs, %lu orphan stubs\n",
-    name[aot_mode],when,aot_stats.compiled,aot_stats.wraps,aot_stats.installs,aot_stats.misses,aot_stats.flag_differs,aot_stats.lookahead,aot_stats.orphans);
+  fprintf(stderr,"new_dynarec AOT (%s, %s): %lu compiled, %lu cache wraps, %lu installed, %lu missed, %lu orphan stubs\n",
+    name[aot_mode],when,aot_stats.compiled,aot_stats.wraps,aot_stats.installs,aot_stats.misses,aot_stats.orphans);
   if(aot_mode==AOT_INTERP)
     fprintf(stderr,"new_dynarec AOT (interp, %s): %lu interpreter entries, %lu instructions interpreted; since the game loaded %llu distinct blocks found, %llu distinct addresses missed\n",
       when,aot_stats.interp_runs,aot_stats.interp_insns,(unsigned long long)aot_game.found,(unsigned long long)aot_game.missed);
@@ -412,11 +405,11 @@ static void aot_report(const char *when)
 }
 
 #ifdef RT_TRACE
-/**** shape, emit and hybrid: the Mac's tooling ****/
-static u_int aot_compile_flags;
-static u_int *aot_emit_source;   // emit: the words of the block being re-emitted
-static u_char *aot_block_end;    // the end of the block just compiled, before `out` wraps
-static struct aot_entry aot_entries[MAXBLOCK+1]; // the entry points of the block being compiled
+/**** shape and emit: the Mac's tooling ****/
+static u_int aot_compile_flags;   // shape: the compiler's state as the compile began
+static u_int *aot_emit_source;   // the words of the block being decoded or emitted
+static u_char *aot_block_begin, *aot_block_end; // the block just compiled, its end before `out` wraps
+static struct aot_entry_point { u_int vaddr, reg32; u_char *dirty, *clean; } aot_entries[MAXBLOCK+1]; // the entry points of the block being compiled
 static int aot_entry_count;
 
 /* AOT: a compile reads entries of these arrays it did not write this time (past the block's
@@ -468,27 +461,21 @@ static void aot_compile_begin(u_int **psource)
 {
   if(aot_mode==AOT_OFF) return;
   aot_clear_compiler_state();
-  if(aot_mode==AOT_EMIT||aot_decode_only) *psource=aot_emit_source; // the logged words or the ROM's, not guest memory
-  else aot_compile_flags=aot_flags_now(); // emit sets them from the log
+  if(aot_mode==AOT_EMIT||aot_decode_only) *psource=aot_emit_source; // not guest memory
+  aot_compile_flags=(using_tlb?1:0)|(stop_after_jal?2:0);
 }
 
-static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean, int ht_replace)
+static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean)
 {
   if(aot_mode==AOT_OFF) return;
   AOT_CHECK(aot_entry_count<MAXBLOCK+1,"too many entry points in one block");
-  struct aot_entry *e=&aot_entries[aot_entry_count++];
-  e->vaddr=vaddr; e->reg32=reg32; e->ht_replace=ht_replace;
-  e->dirty_off=(u_int)(uintptr_t)dirty; e->clean_off=(u_int)(uintptr_t)clean; // made offsets below
+  struct aot_entry_point e={vaddr,reg32,(u_char*)dirty,(u_char*)clean};
+  aot_entries[aot_entry_count++]=e;
 }
 
 static void aot_note_block_end(u_char *end)
 {
   aot_block_end=end;
-}
-
-static uint64_t aot_fnv(const void *p, size_t n)
-{
-  return aot_fnv_add(AOT_FNV_BASIS,p,n);
 }
 
 /* ---- shape: the compile log ---- */
@@ -501,188 +488,30 @@ static void aot_open_log(const char *path)
   aot_log_path=aot_strdup(path);
 }
 
-/* ---- emit: the image being written ---- */
-static u_char *aot_out_code; static size_t aot_out_code_len, aot_out_code_cap;
-static u_int *aot_out_meta; static size_t aot_out_meta_len, aot_out_meta_cap;
-static u_int aot_out_blocks;
-static uint64_t aot_emit_expect_hash; static u_int aot_emit_expect_len;
-static const u_int *aot_emit_true_words; // the words the image records (the source, unless corrupted)
-static int aot_emit_expect_entries;
-
-static void aot_meta_push(u_int w)
-{
-  if(aot_out_meta_len==aot_out_meta_cap) {
-    aot_out_meta_cap=aot_out_meta_cap?aot_out_meta_cap*2:65536;
-    aot_out_meta=(u_int*)realloc(aot_out_meta,aot_out_meta_cap*4);
-    AOT_CHECK(aot_out_meta,"out of memory");
-  }
-  aot_out_meta[aot_out_meta_len++]=w;
-}
-
+/* A line of the log: the block's address, how many words it has, 2 when it was compiled with stop_after_jal set
+ * (plus 1 with using_tlb), its code's length and fnv64, its entries, and its words and the one after them */
 static void aot_block_compiled(int addr, uintptr_t beginning)
 {
   if(aot_mode==AOT_OFF) return;
-  int n=aot_entry_count;
-  aot_entry_count=0;
-  if(stop_after_jal&&!(aot_compile_flags&AOT_FLAG_STOP_AFTER_JAL)) aot_compile_flags|=AOT_FLAG_SETS_STOP_AFTER_JAL;
+  int k, n=aot_entry_count;
+  aot_block_begin=(u_char*)beginning;
   aot_stats.compiled++;
   if((u_char*)out<aot_block_end) aot_stats.wraps++;
-  size_t len=(size_t)(aot_block_end-(u_char*)beginning);
-  uint64_t h=aot_fnv((void*)beginning,len);
-  int k;
-  for(k=0;k<n;k++) { // absolute -> block-relative
-    aot_entries[k].dirty_off-=(u_int)beginning;
-    aot_entries[k].clean_off-=(u_int)beginning;
-  }
-  if((aot_mode==AOT_SHAPE||aot_mode==AOT_HYBRID)&&aot_log) {
-    fprintf(aot_log,"%08x %d %u %u %016llx %d",(u_int)addr,slen,aot_compile_flags,(u_int)len,(unsigned long long)h,n);
-    for(k=0;k<=slen;k++) fprintf(aot_log," %08x",source[k]);
-    fputc('\n',aot_log);
-  }
-  if(aot_mode==AOT_EMIT) {
-    if(aot_emit_source!=aot_emit_true_words) fprintf(stderr,"new_dynarec AOT emit: %08x re-emitted from corrupted words, on purpose\n",(u_int)addr);
-    else if(len!=aot_emit_expect_len||h!=aot_emit_expect_hash||n!=aot_emit_expect_entries) {
-      if(aot_stats.emit_differs++<10)
-        fprintf(stderr,"new_dynarec AOT emit: %08x re-emits as %u bytes %016llx, the JIT ran %u bytes %016llx\n",
-          (u_int)addr,(u_int)len,(unsigned long long)h,aot_emit_expect_len,(unsigned long long)aot_emit_expect_hash);
-    }
-    if(aot_out_code_len+len>aot_out_code_cap) {
-      aot_out_code_cap=(aot_out_code_len+len)*2;
-      aot_out_code=(u_char*)realloc(aot_out_code,aot_out_code_cap);
-      AOT_CHECK(aot_out_code,"out of memory");
-    }
-    u_int off=(u_int)aot_out_code_len;
-    memcpy(aot_out_code+off,(void*)beginning,len);
-    aot_out_code_len+=len;
-    aot_meta_push((u_int)addr); aot_meta_push((u_int)slen); aot_meta_push(off); aot_meta_push((u_int)len);
-    aot_meta_push((u_int)n); aot_meta_push(aot_compile_flags);
-    for(k=0;k<=slen;k++) aot_meta_push(aot_emit_true_words[k]);
-    for(k=0;k<n;k++) {
-      aot_meta_push(aot_entries[k].vaddr); aot_meta_push(aot_entries[k].reg32);
-      aot_meta_push(aot_entries[k].dirty_off); aot_meta_push(aot_entries[k].clean_off);
-      aot_meta_push((u_int)aot_entries[k].ht_replace);
-    }
-    aot_out_blocks++;
-  }
+  if(aot_mode==AOT_EMIT) return; // aot_emit_block takes it from here
+  aot_entry_count=0;
+  if(!aot_log) return;
+  size_t len=(size_t)(aot_block_end-aot_block_begin);
+  fprintf(aot_log,"%08x %d %u %u %016llx %d",(u_int)addr,slen,aot_compile_flags,(u_int)len,(unsigned long long)aot_fnv_add(AOT_FNV_BASIS,aot_block_begin,len),n);
+  for(k=0;k<=slen;k++) fprintf(aot_log," %08x",source[k]);
+  fputc('\n',aot_log);
 }
 
-static void aot_find_all(void);
-
-/* emit: one block a shape log lists, as the record the log wrote */
-struct aot_record { u_int addr, slen, flags, code_len, nentries; uint64_t code_hash, key; u_int *words; };
-
-static int aot_record_cmp(const void *a, const void *b)
-{
-  const struct aot_record *x=(const struct aot_record *)a, *y=(const struct aot_record *)b;
-  if(x->key!=y->key) return x->key<y->key?-1:1;
-  if(x->addr!=y->addr) return x->addr<y->addr?-1:1;
-  if(x->slen!=y->slen) return x->slen<y->slen?-1:1;
-  if(x->flags!=y->flags) return x->flags<y->flags?-1:1;
-  return memcmp(x->words,y->words,(x->slen+1)*4);
-}
-
-/* emit: re-emit each distinct block of the log aot_cfg.log into the image aot_cfg.image (.code and
- * .meta), checking each against the JIT's own compile of it, then exit the process: 0 when the
- * image was written, 3 when a block re-emits otherwise than the JIT ran it (or the JIT compiled one
- * block two ways), 4 when a block could not be emitted; on 3 or 4 no image is left behind. */
-static void aot_emit_all(void)
-{
-  const char *in=aot_cfg.log, *outp=aot_cfg.image;
-  AOT_CHECK(in&&outp,"emit needs a log to read and an image to write");
-  FILE *f=fopen(in,"r");
-  AOT_CHECK(f,"cannot read %s",in);
-  size_t n=0,cap=0;
-  struct aot_record *recs=NULL;
-  unsigned long long hash;
-  struct aot_record r;
-  while(fscanf(f,"%x %u %u %u %llx %u",&r.addr,&r.slen,&r.flags,&r.code_len,&hash,&r.nentries)==6) {
-    r.code_hash=hash;
-    AOT_CHECK(r.slen>0&&r.slen<MAXBLOCK,"a block of %u words in %s",r.slen,in);
-    r.words=(u_int*)calloc(r.slen+1+64,4); // zeros past the logged words, so no compile reads the heap
-    AOT_CHECK(r.words,"out of memory");
-    u_int k;
-    for(k=0;k<=r.slen;k++) AOT_CHECK(fscanf(f,"%x",&r.words[k])==1,"a short record in %s",in);
-    r.key=aot_fnv(r.words,(r.slen+1)*4)^((uint64_t)r.addr<<32)^r.slen^((uint64_t)r.flags<<24);
-    if(n==cap) { cap=cap?cap*2:4096; recs=(struct aot_record*)realloc(recs,cap*sizeof *recs); AOT_CHECK(recs,"out of memory"); }
-    recs[n++]=r;
-  }
-  fclose(f);
-  qsort(recs,n,sizeof *recs,aot_record_cmp);
-  /* aot_cfg.corrupt=<addr>: a red receipt for the image comparisons. The block at <addr> is
-     re-emitted with its first ADDIU's immediate one higher, while the image records its true
-     words, so the block installs and computes a wrong value. */
-  u_int corrupt_addr=aot_cfg.corrupt;
-  u_int *bad=NULL;
-  size_t i,unique=0;
-  for(i=0;i<n;i++) {
-    if(i>0&&aot_record_cmp(&recs[i-1],&recs[i])==0) { // the same block compiled again
-      if(recs[i].code_hash!=recs[i-1].code_hash||recs[i].code_len!=recs[i-1].code_len||recs[i].nentries!=recs[i-1].nentries) {
-        if(aot_stats.emit_differs++<10)
-          fprintf(stderr,"new_dynarec AOT emit: the JIT compiled %08x two ways: %u bytes %016llx and %u bytes %016llx\n",
-            recs[i].addr,recs[i-1].code_len,(unsigned long long)recs[i-1].code_hash,recs[i].code_len,(unsigned long long)recs[i].code_hash);
-      }
-      continue;
-    }
-    unique++;
-    aot_emit_source=recs[i].words;
-    aot_emit_true_words=recs[i].words;
-    if(corrupt_addr&&recs[i].addr==corrupt_addr&&!bad) {
-      u_int k;
-      bad=(u_int*)calloc(recs[i].slen+1+64,4);
-      AOT_CHECK(bad,"out of memory");
-      memcpy(bad,recs[i].words,(recs[i].slen+1)*4);
-      for(k=0;k<recs[i].slen&&!((bad[k]>>26)==0x09&&((bad[k]>>16)&0x1f)!=0);k++); // an ADDIU that writes a register
-      AOT_CHECK(k<recs[i].slen,"the block at %08x holds no ADDIU to corrupt",corrupt_addr);
-      bad[k]=(bad[k]&0xffff0000)|((bad[k]+1)&0xffff);
-      fprintf(stderr,"new_dynarec AOT emit: corrupting %08x: word %u %08x -> %08x\n",corrupt_addr,k,recs[i].words[k],bad[k]);
-      aot_emit_source=bad;
-    }
-    using_tlb=(recs[i].flags&AOT_FLAG_TLB)!=0;
-    stop_after_jal=(recs[i].flags&AOT_FLAG_STOP_AFTER_JAL)!=0;
-    aot_compile_flags=recs[i].flags&~AOT_FLAG_SETS_STOP_AFTER_JAL;
-    aot_emit_expect_hash=recs[i].code_hash; aot_emit_expect_len=recs[i].code_len;
-    aot_emit_expect_entries=(int)recs[i].nentries;
-    aot_entry_count=0;
-    if(new_recompile_block_impl((int)recs[i].addr)!=0) { aot_stats.emit_skipped++; continue; }
-    AOT_CHECK((u_int)slen==recs[i].slen,"%08x re-emits as %d words, the log says %u",recs[i].addr,slen,recs[i].slen);
-  }
-  // a skipped block (one at a TLB-mapped address: emit has no mapping to compile it under) would
-  // be a miss in every load of this image
-  int status=aot_stats.emit_differs?3:aot_stats.emit_skipped?4:0;
-  char path[4096];
-  fprintf(stderr,"new_dynarec AOT emit: %lu records, %lu blocks, %lu emitted (%lu bytes), %lu skipped, %lu differ from the JIT's\n",
-    (unsigned long)n,(unsigned long)unique,(unsigned long)aot_out_blocks,(unsigned long)aot_out_code_len,aot_stats.emit_skipped,aot_stats.emit_differs);
-  if(status) { // no image, not even an earlier one under this name
-    snprintf(path,sizeof path,"%s.code",outp); unlink(path);
-    snprintf(path,sizeof path,"%s.meta",outp); unlink(path);
-    fprintf(stderr,"new_dynarec AOT emit: no image written\n");
-    fflush(stderr);
-    _exit(status);
-  }
-  struct aot_image_header h;
-  const char *gap;
-  aot_layout_hash(&gap);
-  AOT_CHECK(!gap,"AOT_HOT_STATE lists no member before %s, which new_dynarec_hot_state has: add it",gap);
-  AOT_CHECK(!aot_header(&h,aot_out_blocks,(u_int)aot_out_code_len,aot_cfg.has_core_uuid?aot_cfg.core_uuid:NULL),
-    "this core has no LC_UUID or the ROM no MD5, so the image could name neither");
-  char cu[37], eu[37], rm[37];
-  aot_format_uuid(h.core_uuid,cu); aot_format_uuid(h.emit_uuid,eu); aot_format_uuid(h.rom_md5,rm);
-  fprintf(stderr,"new_dynarec AOT emit: an image for core %s and the ROM %s, emitted by core %s\n",cu,rm,eu);
-  snprintf(path,sizeof path,"%s.code",outp);
-  f=fopen(path,"wb"); AOT_CHECK(f,"cannot write %s",path);
-  AOT_CHECK(fwrite(aot_out_code,1,aot_out_code_len,f)==aot_out_code_len,"short write %s",path); fclose(f);
-  snprintf(path,sizeof path,"%s.meta",outp);
-  f=fopen(path,"wb"); AOT_CHECK(f,"cannot write %s",path);
-  AOT_CHECK(fwrite(&h,sizeof h,1,f)==1&&fwrite(aot_out_meta,4,aot_out_meta_len,f)==aot_out_meta_len,"short write %s",path);
-  fclose(f);
-  fflush(stderr);
-  _exit(0);
-}
+static void aot_emit_all(void);
 #else
 static void aot_compile_begin(u_int **psource) { (void)psource; } // load compiles nothing
-static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean, int ht_replace)
+static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean)
 {
-  (void)vaddr; (void)reg32; (void)dirty; (void)clean; (void)ht_replace;
+  (void)vaddr; (void)reg32; (void)dirty; (void)clean;
 }
 static void aot_note_block_end(u_char *end) { (void)end; }
 static void aot_block_compiled(int addr, uintptr_t beginning) { (void)addr; (void)beginning; }
@@ -691,15 +520,54 @@ static void aot_block_compiled(int addr, uintptr_t beginning) { (void)addr; (voi
 /**** load: the image ****/
 static void *aot_lib; // the image's dylib, while one is loaded
 static const u_char *aot_code;
-static struct aot_block *aot_blocks; static u_int aot_nblocks;
+static const struct aot_block *aot_blocks; static u_int aot_nblocks;
+static const struct aot_entry *aot_index; static u_int aot_nentries;
 
 static void aot_interp_missed(u_int addr);
 static void aot_interp_release(void);
 
-static int aot_block_cmp(const void *a, const void *b)
+// the first entry of the index at vaddr or past it
+static u_int aot_index_from(u_int vaddr)
 {
-  u_int x=((const struct aot_block *)a)->addr, y=((const struct aot_block *)b)->addr;
-  return x<y?-1:x>y;
+  u_int lo=0, hi=aot_nentries;
+  while(lo<hi) {
+    u_int m=lo+(hi-lo)/2;
+    if(aot_index[m].vaddr<vaddr) lo=m+1; else hi=m;
+  }
+  return lo;
+}
+
+/* Take the blocks and the index of the meta (`words` u_ints, whose header is h) where it lies, unless one of them is
+ * malformed: nonzero then, and why says which */
+static int aot_read_meta(const u_int *meta, size_t words, const struct aot_image_header *h, char *why, size_t n)
+{
+  size_t left=words-sizeof *h/4;
+  u_int i;
+  aot_blocks=(const struct aot_block*)(meta+sizeof *h/4);
+  if(h->nblocks>left/(sizeof *aot_blocks/4)) { snprintf(why,n,"meta: %u blocks cannot fit in %zu words",h->nblocks,left); return 1; }
+  aot_nblocks=h->nblocks;
+  left-=aot_nblocks*(sizeof *aot_blocks/4);
+  aot_index=(const struct aot_entry*)(aot_blocks+aot_nblocks);
+  if(left%(sizeof *aot_index/4)) { snprintf(why,n,"meta: %zu words after the blocks are no whole number of entries",left); return 1; }
+  aot_nentries=(u_int)(left/(sizeof *aot_index/4));
+  for(i=0;i<aot_nblocks;i++) {
+    const struct aot_block *b=&aot_blocks[i];
+    if(b->addr&3||!b->slen||b->slen>=MAXBLOCK) { snprintf(why,n,"block: %u at %08x has %u words",i,b->addr,b->slen); return 1; }
+    // both bounds without wraparound: a sum can wrap a u_int
+    if(b->rom&3||b->rom>(u_int)g_rom_size||b->slen*4>(u_int)g_rom_size-b->rom) { snprintf(why,n,"block: %u at %08x is outside the ROM",i,b->addr); return 1; }
+    if(b->code_off&3||b->code_off>h->code_size||b->code_len>h->code_size-b->code_off) { snprintf(why,n,"block: %u at %08x overruns the code",i,b->addr); return 1; }
+  }
+  for(i=0;i<aot_nentries;i++) {
+    const struct aot_entry *e=&aot_index[i];
+    const struct aot_block *b=e->block<aot_nblocks?&aot_blocks[e->block]:NULL;
+    if(!b||e->vaddr&3||e->vaddr<b->addr||e->vaddr-b->addr>=b->slen*4||e->dirty_off>=b->code_len||e->clean_off>=b->code_len) {
+      snprintf(why,n,"index: entry %u at %08x is not in its block",i,e->vaddr); return 1; }
+    if(!i||e[-1].vaddr<e->vaddr) continue;
+    u_int before=aot_entry_rom(&aot_blocks[e[-1].block],e[-1].vaddr), here=aot_entry_rom(b,e->vaddr);
+    if(e[-1].vaddr==e->vaddr&&before==here) { snprintf(why,n,"index: %08x has two homes, blocks %u and %u",e->vaddr,e[-1].block,e->block); return 1; }
+    if(e[-1].vaddr>e->vaddr||before>here) { snprintf(why,n,"index: entry %u at %08x is out of order",i,e->vaddr); return 1; }
+  }
+  return 0;
 }
 
 static char *aot_image_path; // the image aot_blocks were read from, while one is open
@@ -712,9 +580,7 @@ static int aot_open_image(const char *path, char *why, size_t n)
   aot_release_image();
   struct aot_image_header h;
   const u_char *code_end;
-  const u_int *meta, *meta_end, *p;
-  size_t left;
-  u_int i, k;
+  const u_int *meta, *meta_end;
   aot_lib=dlopen(path,RTLD_NOW|RTLD_LOCAL);
   if(!aot_lib) { snprintf(why,n,"dlopen: %s",dlerror()); goto refuse; }
   aot_code=(const u_char*)dlsym(aot_lib,"rt_aot_code");
@@ -732,40 +598,14 @@ static int aot_open_image(const char *path, char *why, size_t n)
     snprintf(why,n,"code_size: the header says %u bytes, the image holds %ld",h.code_size,(long)(code_end-aot_code));
     goto refuse;
   }
-  p=meta+sizeof h/4;
-  left=(size_t)(meta_end-p);
-  if(h.nblocks>left/7) { snprintf(why,n,"meta: %u blocks cannot fit in %zu words",h.nblocks,left); goto refuse; } // 7: a block's least
-  aot_blocks=(struct aot_block*)calloc(h.nblocks?h.nblocks:1,sizeof *aot_blocks);
-  AOT_CHECK(aot_blocks,"out of memory");
-  for(i=0;i<h.nblocks;i++) {
-    struct aot_block *b=&aot_blocks[i];
-    left=(size_t)(meta_end-p);
-    if(left<6) { snprintf(why,n,"meta: it ends inside block %u",i); goto refuse; }
-    b->addr=p[0]; b->slen=p[1]; b->code_off=p[2]; b->code_len=p[3]; b->nentries=p[4]; b->flags=p[5];
-    if(b->slen>=MAXBLOCK||b->nentries>MAXBLOCK+1) { snprintf(why,n,"meta: block %u has %u words and %u entries",i,b->slen,b->nentries); goto refuse; }
-    if(left<6+(size_t)b->slen+1+5*(size_t)b->nentries) { snprintf(why,n,"meta: block %u overruns the meta",i); goto refuse; }
-    // the code bound without wraparound: code_off+code_len can wrap a u_int
-    if(b->code_off>h.code_size||b->code_len>h.code_size-b->code_off) { snprintf(why,n,"meta: block %u overruns the code",i); goto refuse; }
-    if(b->flags&~AOT_FLAGS_KNOWN) { snprintf(why,n,"block_flags: block %u (%08x) has flags %#x, this core knows %#x",i,b->addr,b->flags,AOT_FLAGS_KNOWN); goto refuse; }
-    b->words=p+6;
-    b->entries=(const struct aot_entry*)(p+6+b->slen+1);
-    for(k=0;k<b->nentries;k++)
-      if(b->entries[k].dirty_off>=b->code_len||b->entries[k].clean_off>=b->code_len) {
-        snprintf(why,n,"meta: block %u's entry %u points outside its code",i,k);
-        goto refuse;
-      }
-    p+=6+b->slen+1+5*b->nentries;
-  }
-  if(p!=meta_end) { snprintf(why,n,"meta: %ld words after the last block",(long)(meta_end-p)); goto refuse; }
-  aot_nblocks=h.nblocks;
-  qsort(aot_blocks,aot_nblocks,sizeof *aot_blocks,aot_block_cmp);
+  if(aot_read_meta(meta,(size_t)(meta_end-meta),&h,why,n)) goto refuse;
   aot_image_path=aot_strdup(path);
   aot_game.installed=(u_char*)calloc(aot_nblocks?aot_nblocks:1,1);
   AOT_CHECK(aot_game.installed,"out of memory");
   {
     char cu[37];
     aot_format_uuid(h.emit_uuid,cu);
-    snprintf(why,n,"%s: %u blocks, %u bytes of code, emitted by core %s",path,aot_nblocks,h.code_size,cu);
+    snprintf(why,n,"%s: %u blocks, %u entries, %u bytes of code, emitted by core %s",path,aot_nblocks,aot_nentries,h.code_size,cu);
     fprintf(stderr,"new_dynarec AOT load: %s at %p\n",why,(void*)aot_code);
   }
   return 0;
@@ -778,7 +618,7 @@ static void aot_release_image(void)
 {
   aot_interp_release();
   free(aot_game.installed); memset(&aot_game,0,sizeof aot_game);
-  free(aot_blocks); aot_blocks=NULL; aot_nblocks=0; aot_code=NULL;
+  aot_blocks=NULL; aot_nblocks=0; aot_index=NULL; aot_nentries=0; aot_code=NULL;
   free(aot_image_path); aot_image_path=NULL;
   if(aot_lib) { dlclose(aot_lib); aot_lib=NULL; }
 }
@@ -791,7 +631,7 @@ int new_dynarec_aot_admits(void)
     fprintf(stderr,"new_dynarec AOT: this core runs the dynarec only from an image, and none is configured: the cached interpreter runs\n");
     return 0;
   }
-  if(!AOT_IMAGE_ONLY(aot_cfg.mode)&&aot_cfg.mode!=AOT_HYBRID) return 1;
+  if(!AOT_IMAGE_ONLY(aot_cfg.mode)) return 1;
   int admitted=0;
   if(!aot_cfg.image) snprintf(why,sizeof why,"no image is configured");
   else admitted=!aot_open_image(aot_cfg.image,why,sizeof why);
@@ -805,11 +645,10 @@ static void aot_init(void)
 {
   if(aot_mode==AOT_OFF) return;
 #ifdef RT_TRACE
-  if(aot_mode==AOT_SHAPE||aot_mode==AOT_HYBRID) aot_open_log(aot_cfg.log);
+  if(aot_mode==AOT_SHAPE) aot_open_log(aot_cfg.log);
   if(aot_mode==AOT_EMIT) aot_emit_all();
-  if(aot_mode==AOT_FIND) aot_find_all();
 #endif
-  if(AOT_IMAGE_ONLY(aot_mode)||aot_mode==AOT_HYBRID) {
+  if(AOT_IMAGE_ONLY(aot_mode)) {
     char why[512];
     // new_dynarec_aot_admits opened it, and a reset finds it open still
     AOT_CHECK(!aot_open_image(aot_cfg.image,why,sizeof why),"%s: %s",aot_cfg.image,why);
@@ -825,67 +664,56 @@ static void aot_cleanup(void)
   memset(&aot_stats,0,sizeof aot_stats);
 }
 
-/* load: where the JIT would compile the block at `addr`, install the image's block that starts
- * there and holds the words guest memory holds now, registered exactly as the compile would have
- * registered it (new_recompile_block_impl's pass 9, through the same entry_pages,
- * hash_table_replace and protect_block_pages). */
+/* load: where the JIT would compile a block at `addr`, install the home of that entry whose words guest memory
+ * holds now, registering the entries it is home to as the compile would (new_recompile_block_impl's pass
+ * 9, through the same entry_pages, hash_table_replace and protect_block_pages). */
 static int aot_install(int addr)
 {
-  u_int start=(u_int)addr&~3, limit;
+  u_int limit, i, homes=0;
   const u_int *src=block_source(addr,&limit);
   if(!src) return 1; // the caller raises the TLB miss
-  struct aot_block key; key.addr=(u_int)addr;
-  struct aot_block *b=(struct aot_block*)bsearch(&key,aot_blocks,aot_nblocks,sizeof key,aot_block_cmp);
-  int candidates=0;
-  if(b) {
-    while(b>aot_blocks&&b[-1].addr==(u_int)addr) b--;
-    for(;b<aot_blocks+aot_nblocks&&b->addr==(u_int)addr;b++) {
-      candidates++;
-      if(start+b->slen*4>limit||memcmp(src,b->words,b->slen*4)) continue;
-      // compiled under other compiler state: the JIT would compile it otherwise now
-      if((b->flags&~AOT_FLAG_SETS_STOP_AFTER_JAL)!=aot_flags_now()) { aot_stats.flag_differs++; continue; }
-      if(b->flags&AOT_FLAG_SETS_STOP_AFTER_JAL) stop_after_jal=1; // as its compile did
-      if(start+b->slen*4<limit&&src[b->slen]!=b->words[b->slen]) aot_stats.lookahead++;
-      u_int len=b->slen*4, k;
-      char *cp=(char*)malloc(len+4);
-      AOT_CHECK(cp,"out of memory");
-      memcpy(cp,src,len);
-      ((u_int*)cp)[b->slen]=b->nentries; // copy's trailer: how many entries share it
-      copy_size+=len+4;
-      u_char *code=(u_char*)aot_code+b->code_off;
-      for(k=0;k<b->nentries;k++) {
-        const struct aot_entry *e=&b->entries[k];
-        u_int page, vpage;
-        entry_pages(e->vaddr,&page,&vpage);
-        struct ll_entry *head=ll_add_32(jump_dirty+vpage,e->vaddr,e->reg32,code+e->dirty_off,NULL,start,cp,len);
-        head->clean_addr=code+e->clean_off;
-        struct ll_entry *in=ll_add_32(jump_in+page,e->vaddr,e->reg32,head->clean_addr,head->clean_addr,start,cp,len);
-        if(e->ht_replace) hash_table_replace(e->vaddr,in);
-      }
-      protect_block_pages(start,len);
-      aot_stats.installs++;
-      if(!aot_game.installed[b-aot_blocks]) { aot_game.installed[b-aot_blocks]=1; aot_game.found++; }
-      return 0;
+  for(i=using_tlb?aot_nentries:aot_index_from((u_int)addr);i<aot_nentries&&aot_index[i].vaddr==(u_int)addr;i++) {
+    const u_int number=aot_index[i].block;
+    const struct aot_block *b=&aot_blocks[number];
+    const u_int from=b->addr, len=b->slen*4, *words=aot_rom()+b->rom/4;
+    if(len>limit-from||memcmp(src-((u_int)addr-from)/4,words,len)) continue;
+    char *cp=(char*)malloc(len+4);
+    AOT_CHECK(cp,"out of memory");
+    memcpy(cp,words,len);
+    copy_size+=len+4;
+    const u_char *code=aot_code+b->code_off;
+    for(i=aot_index_from(from);i<aot_nentries&&aot_index[i].vaddr-from<len;i++) {
+      const struct aot_entry *e=&aot_index[i];
+      u_int page, vpage;
+      if(e->block!=number) continue; // another segment's, loaded over the same addresses
+      entry_pages(e->vaddr,&page,&vpage);
+      struct ll_entry *head=ll_add_32(jump_dirty+vpage,e->vaddr,0,(void*)(code+e->dirty_off),NULL,from,cp,len);
+      head->clean_addr=(void*)(code+e->clean_off);
+      struct ll_entry *in=ll_add_32(jump_in+page,e->vaddr,0,head->clean_addr,head->clean_addr,from,cp,len);
+      hash_table_replace(e->vaddr,in);
+      homes++;
     }
+    ((u_int*)cp)[b->slen]=homes; // copy's trailer: how many entries share it
+    protect_block_pages(from,len);
+    aot_stats.installs++;
+    if(!aot_game.installed[number]) { aot_game.installed[number]=1; aot_game.found++; }
+    return 0;
   }
   aot_stats.misses++;
-  if(aot_mode==AOT_HYBRID) return -1; // the JIT compiles it
   if(aot_mode==AOT_INTERP) {
     aot_interp_missed((u_int)addr);
     return AOT_INTERPRET;
   }
-  AOT_CHECK(0,"miss at %08x: the image holds %d block(s) starting there, none with its words (%08x %08x %08x %08x)",
-    (u_int)addr,candidates,src[0],src[1],src[2],src[3]);
+  AOT_CHECK(0,"miss at %08x (%08x %08x %08x %08x): %s",(u_int)addr,src[0],src[1],src[2],src[3],
+    using_tlb?"the game uses the TLB, which no image is compiled for":"no block of the image that can be entered there has its words");
   return 1;
 }
 
 static int aot_from_image(int addr, int *ret)
 {
-  if(AOT_IMAGE_ONLY(aot_mode)) { *ret=aot_install(addr); return 1; }
-#ifdef RT_TRACE
-  if(aot_mode==AOT_HYBRID) { int r=aot_install(addr); if(r>=0) { *ret=r; return 1; } } // else the JIT compiles it
-#endif
-  return 0;
+  if(!AOT_IMAGE_ONLY(aot_mode)) return 0;
+  *ret=aot_install(addr);
+  return 1;
 }
 
 /**** interp: a miss run on the interpreter, timed as the dynarec times it ****/
@@ -1190,11 +1018,5 @@ void *aot_interp_run(void)
 }
 
 #ifdef RT_TRACE
-// the game's ROM, as the core holds it: each word in the host's order, as RDRAM's are
-static const u_int *aot_rom(void)
-{
-  return (const u_int*)mem_base_u32(g_mem_base,MM_CART_ROM);
-}
-
 #include "aot_rom.c"
 #endif

@@ -58,11 +58,9 @@
  * only through these hooks; elsewhere they do nothing and aot_mode is AOT_OFF. */
 #define AOT_OFF 0
 #define AOT_SHAPE 1
-#define AOT_HYBRID 2
-#define AOT_EMIT 3
-#define AOT_LOAD 4
-#define AOT_INTERP 5
-#define AOT_FIND 6
+#define AOT_EMIT 2
+#define AOT_LOAD 3
+#define AOT_INTERP 4
 #define AOT_IMAGE_ONLY(m) ((m)==AOT_LOAD||(m)==AOT_INTERP) // no code cache: blocks come from the image
 #define AOT_INTERPRET 2 // new_recompile_block's: the image lacks it, aot_interp_entry interprets it
 #if NEW_DYNAREC == NEW_DYNAREC_ARM64
@@ -76,7 +74,7 @@ static int aot_maps_no_cache(void);
 static int aot_from_image(int addr, int *ret);
 static void *aot_interpret_entry(int r);
 static void aot_compile_begin(u_int **psource);
-static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean, int ht_replace);
+static void aot_note_entry(u_int vaddr, u_int reg32, void *dirty, void *clean);
 static void aot_note_block_end(u_char *end);
 static void aot_block_compiled(int addr, uintptr_t beginning);
 #else
@@ -88,7 +86,7 @@ static void aot_block_compiled(int addr, uintptr_t beginning);
 #define aot_from_image(addr, ret) 0
 #define aot_interpret_entry(r) NULL
 #define aot_compile_begin(psource) ((void)0)
-#define aot_note_entry(vaddr, reg32, dirty, clean, ht_replace) ((void)0)
+#define aot_note_entry(vaddr, reg32, dirty, clean) ((void)0)
 #define aot_note_block_end(end) ((void)0)
 #define aot_block_compiled(addr, beginning) ((void)0)
 #endif
@@ -8696,7 +8694,7 @@ static void pagespan_ds(void)
   do_dirty_stub_ds(head);
   head->clean_addr=(void *)out;
   (void)ll_add(jump_in+page,vaddr,(void *)out,(void *)out,start,copy,slen*4);
-  aot_note_entry(vaddr,0,head->addr,head->clean_addr,0);
+  aot_note_entry(vaddr,0,head->addr,head->clean_addr);
   assert(regs[0].regmap_entry[HOST_CCREG]==CCREG);
   emit_addimm(HOST_CCREG,CLOCK_DIVIDER,HOST_CCREG);
   if(regs[0].regmap[HOST_CCREG]!=CCREG)
@@ -8861,7 +8859,7 @@ void new_dynarec_init(void)
 #else /*DYNAMIC_CACHE_ADDR*/
   if(AOT_IMAGE_ONLY(aot_mode)) {
     base_addr = base_addr_rx = NULL; // nothing is compiled: blocks come from the image
-  } else if(aot_mode==AOT_EMIT||aot_mode==AOT_FIND) {
+  } else if(aot_mode==AOT_EMIT) {
     // the re-emitted blocks are only ever written and copied out, never run: plain RW memory
     base_addr = mmap (NULL, 1<<TARGET_SIZE_2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     base_addr_rx = base_addr;
@@ -11997,7 +11995,7 @@ static int new_recompile_block_impl(int addr)
           dirty_entry_count++;
           intptr_t entry_point=do_dirty_stub(i,head);
           head->clean_addr=(void*)entry_point;
-          aot_note_entry(vaddr,0,head->addr,head->clean_addr,1);
+          aot_note_entry(vaddr,0,head->addr,head->clean_addr);
           head=ll_add(jump_in+page,vaddr,(void *)entry_point,(void *)entry_point,start,copy,slen*4);
           hash_table_replace(vaddr,head);
         }
@@ -12018,7 +12016,7 @@ static int new_recompile_block_impl(int addr)
           dirty_entry_count++;
           intptr_t entry_point=do_dirty_stub(i,head);
           head->clean_addr=(void*)entry_point;
-          aot_note_entry(vaddr,r,head->addr,head->clean_addr,0);
+          aot_note_entry(vaddr,r,head->addr,head->clean_addr);
           (void)ll_add_32(jump_in+page,vaddr,r,(void *)entry_point,(void *)entry_point,start,copy,slen*4);
         }
       }

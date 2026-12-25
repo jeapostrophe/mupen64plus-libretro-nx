@@ -101,9 +101,9 @@ void new_dynarec_cleanup(void);
 /* retro-trainer PLAN-handheld HH-33/HH-36: the arm64 dynarec's AOT form (arm64/aot_arm64.c), from
  * the next new_dynarec_init on. mode: NULL or "" for the stock dynarec, "load", or "interp" (load,
  * with a block the image lacks run on the interpreter: a device's mode); an RT_TRACE build
- * also has "shape", "emit" and "hybrid". image: the image dylib a load, interp or hybrid run reads, or the
- * path an emit writes its .code and .meta beside. log: the compile log a shape or hybrid run
- * writes, or the one an emit reads. corrupt: an emit's block to corrupt on purpose (in interp, the
+ * also has "shape" and "emit". image: the image dylib a load or interp run reads, or the
+ * path an emit writes its .code and .meta beside. log: the compile log a shape run writes, or the
+ * list of entries an emit does. corrupt: an emit's block to corrupt on purpose (in interp, the
  * cycles charged too many at every interpreted branch), or 0.
  * core_uuid: the LC_UUID ("8-4-4-4-12") of the core build an emit's image is for, or NULL for the
  * emitting core's own. A no-op on the other dynarecs. */
@@ -113,7 +113,7 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
  * or a build that cannot JIT with no image configured, answers 0 and says why on stderr, and the
  * cached interpreter runs instead. 1 on the other dynarecs. */
 int new_dynarec_aot_admits(void);
-/* Who hears a load's outcome: new_dynarec_aot_admits calls report once per load, interp or hybrid run with
+/* Who hears a load's outcome: new_dynarec_aot_admits calls report once per load or interp run with
  * whether the image was admitted and the line saying so (the image and its blocks, or why it was
  * refused). libretro.c hands it to the frontend. A no-op on the other dynarecs. */
 void new_dynarec_aot_set_report(void (*report)(int admitted, const char *detail));
