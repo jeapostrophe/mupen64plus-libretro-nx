@@ -8,8 +8,8 @@
  * address, the ends of its code, its data and its bss). M64P_AOT_TABLE is that table's place in the ROM, all
  * that is told of a game; without it the main program is all there is. Each row and the main program is a
  * *segment*. No row says where the main program's code ends: that is taken to be the last unconditional jump, with
- * its delay slot, before its first word that is no instruction. (What follows can be the RSP's microcode, whose
- * first words are.) Three pieces run nowhere near their neighbours and are searched alone: the boot code, the part
+ * its delay slot, before its first word that is no instruction. (The RSP's microcode can follow
+ * it, and begins with words that are instructions here too: that much of it is taken for code, which costs space alone.) Three pieces run nowhere near their neighbours and are searched alone: the boot code, the part
  * of itself it copies to 0x80000000, and the exception vectors.
  *
  * What is found (aot_find), closed until nothing is new. Each entry is decoded by the compiler's own

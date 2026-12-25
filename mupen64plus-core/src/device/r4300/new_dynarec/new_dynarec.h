@@ -117,10 +117,11 @@ int new_dynarec_aot_admits(void);
  * whether the image was admitted and the line saying so (the image and its blocks, or why it was
  * refused). libretro.c hands it to the frontend. A no-op on the other dynarecs. */
 void new_dynarec_aot_set_report(void (*report)(int admitted, const char *detail));
-/* Whether the game runs from an image it admitted. Its blocks are compiled with stop_after_jal 1
- * (retro-trainer PLAN RT-132), so a state's own stop_after_jal, a guess about what to compile early
- * and no part of the machine, is then not taken from it (savestates.c). 0 on the other dynarecs. */
-int new_dynarec_aot_admitted(void);
+/* Whether stop_after_jal stays 1 whatever a loaded state says (savestates.c): while the game runs from an
+ * image, whose blocks are compiled for 1 (retro-trainer PLAN RT-132), and in "shape", the JIT such a run is
+ * compared with. It is a guess about what to compile early and no part of the machine. 0 for the stock
+ * dynarec, and on the others. */
+int new_dynarec_aot_holds_flag(void);
 /* The admitted image's counts since the game loaded (libretro.c's rt_aot_counts): its distinct blocks
  * installed, the distinct addresses it lacked a block for, and the times the interpreter was entered
  * for those. 0, and out untouched, while no image is admitted. */

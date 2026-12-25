@@ -3031,7 +3031,9 @@ static void invalidate_block_impl(u_int block)
     invalidate_page(first);
     first++;
   }
-  for(first=page+1;first<last;first++) {
+  /* The stock dynarec leaves out the last such page, so a block's entries there outlive a write to an earlier
+     one; an image's blocks, each with the entries it is home to alone, would be reached by them (retro-trainer RT-132) */
+  for(first=page+1;first<last+(aot_mode!=AOT_OFF);first++) {
     invalidate_page(first);
   }
   #if NEW_DYNAREC >= NEW_DYNAREC_ARM
@@ -12134,6 +12136,6 @@ void new_dynarec_aot_configure(const char *mode, const char *image, const char *
 }
 int new_dynarec_aot_admits(void) { return 1; }
 void new_dynarec_aot_set_report(void (*report)(int admitted, const char *detail)) { (void)report; }
-int new_dynarec_aot_admitted(void) { return 0; }
+int new_dynarec_aot_holds_flag(void) { return 0; }
 int new_dynarec_aot_counts(uint64_t out[3]) { (void)out; return 0; }
 #endif

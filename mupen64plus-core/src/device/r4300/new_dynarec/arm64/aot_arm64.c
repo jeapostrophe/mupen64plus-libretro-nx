@@ -86,7 +86,8 @@ struct aot_block { u_int addr, rom, slen, code_off, code_len; };
 /* An entry's one home: the block a jump to vaddr runs, wherever in the block that is, and where its
  * code is entered, checking its words first (dirty_off) or not. (An address has an entry for each piece
  * of code the game loads there, each from its own place in the ROM.) Installing a block registers the
- * entries whose home it is and no other, so what runs at an address does not depend on what ran before. */
+ * entries whose home it is and no other. So what a piece of code runs as does not depend on what ran before, but
+ * where two pieces are word for word the same over a block: either's may then serve the other. */
 struct aot_entry { u_int vaddr, block, dirty_off, clean_off; };
 
 static u_int aot_entry_rom(const struct aot_block *b, u_int vaddr)
@@ -128,9 +129,9 @@ static char *aot_strdup(const char *s)
 
 static void aot_release_image(void);
 
-int new_dynarec_aot_admitted(void)
+int new_dynarec_aot_holds_flag(void)
 {
-  return aot_game.admitted;
+  return aot_game.admitted||aot_mode==AOT_SHAPE;
 }
 
 int new_dynarec_aot_counts(uint64_t out[3])
@@ -565,6 +566,9 @@ static int aot_read_meta(const u_int *meta, size_t words, const struct aot_image
   for(i=0;i<aot_nblocks;i++) {
     const struct aot_block *b=&aot_blocks[i];
     if(b->addr&3||!b->slen||b->slen>=MAXBLOCK) { snprintf(why,n,"block: %u at %08x has %u words",i,b->addr,b->slen); return 1; }
+    // in RDRAM or the RSP's memory, whole, so that no install reads outside them
+    if(!(b->addr>=0x80000000&&b->addr<0x80800000&&b->slen*4<=0x80800000-b->addr)&&!(b->addr>=0xa4000000&&b->addr<0xa4001000&&b->slen*4<=0xa4001000-b->addr)) {
+      snprintf(why,n,"block: %u at %08x is not in memory code runs from",i,b->addr); return 1; }
     // both bounds without wraparound: a sum can wrap a u_int
     if(b->rom&3||b->rom>(u_int)g_rom_size||b->slen*4>(u_int)g_rom_size-b->rom) { snprintf(why,n,"block: %u at %08x is outside the ROM",i,b->addr); return 1; }
     if(b->code_off&3||b->code_off>h->code_size||b->code_len>h->code_size-b->code_off) { snprintf(why,n,"block: %u at %08x overruns the code",i,b->addr); return 1; }
@@ -572,7 +576,7 @@ static int aot_read_meta(const u_int *meta, size_t words, const struct aot_image
   for(i=0;i<aot_nentries;i++) {
     const struct aot_entry *e=&aot_index[i];
     const struct aot_block *b=e->block<aot_nblocks?&aot_blocks[e->block]:NULL;
-    if(!b||e->vaddr&3||e->vaddr<b->addr||e->vaddr-b->addr>=b->slen*4||e->dirty_off>=b->code_len||e->clean_off>=b->code_len) {
+    if(!b||e->vaddr&3||e->vaddr<b->addr||e->vaddr-b->addr>=b->slen*4||(e->dirty_off|e->clean_off)&3||e->dirty_off>=b->code_len||e->clean_off>=b->code_len) {
       snprintf(why,n,"index: entry %u at %08x is not in its block",i,e->vaddr); return 1; }
     if(!i||e[-1].vaddr<e->vaddr) continue;
     u_int before=aot_entry_rom(&aot_blocks[e[-1].block],e[-1].vaddr), here=aot_entry_rom(b,e->vaddr);
@@ -684,7 +688,7 @@ static void aot_cleanup(void)
  * 9, through the same entry_pages, hash_table_replace and protect_block_pages). */
 static int aot_install(int addr)
 {
-  u_int limit, i, homes=0;
+  u_int limit, i, homes=0, pages=0, p;
   const u_int *src=block_source(addr,&limit);
   if(!src) return 1; // the caller raises the TLB miss
   for(i=using_tlb?aot_nentries:aot_index_from((u_int)addr);i<aot_nentries&&aot_index[i].vaddr==(u_int)addr;i++) {
@@ -707,6 +711,14 @@ static int aot_install(int addr)
       struct ll_entry *in=ll_add_32(jump_in+page,e->vaddr,0,head->clean_addr,head->clean_addr,from,cp,len);
       hash_table_replace(e->vaddr,in);
       homes++;
+      pages|=1u<<((e->vaddr>>12)-(from>>12));
+    }
+    /* A write to a page drops the blocks jump_in lists there, by each entry's own extent. Where a page of this
+       block has no entry of it, one stands in at an address nothing looks up, so that a write there drops it too. */
+    for(p=0;p<=((from+len-1)>>12)-(from>>12);p++) if(!(pages>>p&1)) {
+      u_int page, vpage, at=((from>>12)+p)<<12|2;
+      entry_pages(at,&page,&vpage);
+      (void)ll_add_32(jump_in+page,at,~0u,(void*)code,(void*)code,from,cp,len);
     }
     ((u_int*)cp)[b->slen]=homes; // copy's trailer: how many entries share it
     protect_block_pages(from,len);

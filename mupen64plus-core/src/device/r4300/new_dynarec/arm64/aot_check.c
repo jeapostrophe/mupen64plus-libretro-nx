@@ -14,12 +14,13 @@
  * - A block whose time runs out as it jumps back inside itself leaves in memory only what the code there still needs. There, and
  *   nowhere else, a register is excused where the compiler's own liveness, at the instruction it stopped
  *   before, says it is dead (unneeded_reg), or its upper half where that alone is (unneeded_reg_upper).
- * - Five things the compiled code does otherwise than the interpreter, on inputs a game's code does not make
+ * - Four things the compiled code does otherwise than the interpreter, on inputs a game's code does not make
  *   (aot_check_class). Each is tested on the instruction's inputs. The interpreter then takes the compiler's result for
  *   that instruction (aot_check_as_compiled), and all the rest must still be equal: so a trial that met one is
  *   compared as strictly as any other. How often each made the interpreter alone differ is said by name.
- *   The fifth depends on the block: the compiler reads only the low word of HI or LO where every path it sees to there is
+ *   The last depends on the block: the compiler reads only the low word of HI or LO where every path it sees to there is
  *   from a 32-bit multiply or divide, so its result is taken only where the interpreter's own does not agree.
+ *   A fifth, a float made an integer it does not fit, is counted and excused in nothing: the two sides agree on it.
  *
  * Both sides run with the host's FPCR making every NaN result the default one, so which NaN an operation on two makes is not compared.
  *
@@ -35,7 +36,7 @@ static const char *const aot_drop_name[AOT_DROPS]={"","COP0","an address outside
   "a store into its own words","a trap, SYSCALL, ERET, LL or SC","too many stores"};
 
 #define AOT_CLASSES 5
-#define AOT_ALWAYS 15u // the classes the compiler always takes its own way, a bit each
+#define AOT_ALWAYS 13u // the classes the compiler always takes its own way, a bit each: not the float's
 #define AOT_HILO 16u
 static const char *const aot_class_name[AOT_CLASSES]={"a division by zero","a float made an integer it does not fit",
   "a compare with a NaN","an SRA of what is no sign-extended word","an MFHI or MFLO of what is no sign-extended word"};
@@ -100,7 +101,7 @@ static void aot_check_drop(int why)
   longjmp(aot_ck.drop,why);
 }
 
-/**** the four classes ****/
+/**** the classes ****/
 // NaN and infinity by their bits: this file is built with -ffast-math, which assumes there are none
 static int aot_nan32(u_int w) { return (w&0x7fffffff)>0x7f800000; }
 static int aot_nan64(uint64_t w) { return (w&INT64_MAX)>0x7ff0000000000000ULL; }
@@ -142,13 +143,7 @@ static u_int aot_check_class(u_int iw)
   return 0;
 }
 
-#define AOT_FCVT(how) (word? \
-  (fmt==16?({ __asm__ volatile("fcvt" how " %w0, %s1":"=r"(w):"w"(*st->cp1_regs_simple[fs])); }) \
-          :({ __asm__ volatile("fcvt" how " %w0, %d1":"=r"(w):"w"(*st->cp1_regs_double[fs])); })) \
-  :(fmt==16?({ __asm__ volatile("fcvt" how " %x0, %s1":"=r"(l):"w"(*st->cp1_regs_simple[fs])); }) \
-          :({ __asm__ volatile("fcvt" how " %x0, %d1":"=r"(l):"w"(*st->cp1_regs_double[fs])); })))
-
-/* Run iw, which met `class`, as the compiled code does (multdiv_assemble_arm64, fconv_assemble_arm64, fcomp_assemble,
+/* Run iw, which met `class`, as the compiled code does (multdiv_assemble_arm64, fcomp_assemble,
  * shiftimm_assemble, shift_assemble_arm64) */
 static void aot_check_as_compiled(u_int iw, u_int class)
 {
@@ -157,17 +152,6 @@ static void aot_check_as_compiled(u_int iw, u_int class)
   if(class==1) {
     // it leaves HI and LO as the host registers it keeps them in happened to be: what the block ended with
     if(aot_ck.want) { st->hi=aot_ck.want->r[32]; st->lo=aot_ck.want->r[33]; }
-  } else if(class==2) { // the host's conversion: the nearest integer there is, 0 for a NaN
-    int word=f>=0x0c;
-    int32_t w=0;
-    int64_t l=0;
-    switch(f&3) {
-    case 0: AOT_FCVT("ns"); break;
-    case 1: AOT_FCVT("zs"); break;
-    case 2: AOT_FCVT("ps"); break;
-    default: AOT_FCVT("ms"); break;
-    }
-    if(word) memcpy(st->cp1_regs_simple[iw>>6&31],&w,4); else memcpy(st->cp1_regs_double[iw>>6&31],&l,8);
   } else if(class==4) { // the compares named unordered are true, the rest false, and no exception is noted
     if(f>=0x31&&f<=0x37&&(f&1)) st->cp1_fcr31|=FCR31_CMP_BIT; else st->cp1_fcr31&=~FCR31_CMP_BIT;
   } else if(class==AOT_HILO) {
@@ -297,6 +281,35 @@ static int aot_check_differs(const struct aot_state *want, const struct aot_stat
   return bad!=0;
 }
 
+/* A write to any page of an installed block must drop it: for each block over more than one page, installed and
+ * then each of its pages written to, whether an entry of it can still be jumped to unchecked */
+static unsigned long aot_check_pages(void)
+{
+  static u_int saved[MAXBLOCK];
+  unsigned long over=0, kept=0;
+  u_int i, k, p, limit;
+  for(i=0;i<aot_nblocks;i++) {
+    const struct aot_block *b=&aot_blocks[i];
+    u_int len=b->slen*4, first=b->addr>>12, last=(b->addr+len-1)>>12, *at=block_source((int)b->addr,&limit);
+    if(first==last) continue;
+    over++;
+    memcpy(saved,at,len); memcpy(at,aot_rom()+b->rom/4,len);
+    for(p=first;p<=last;p++) {
+      int still=0;
+      for(k=aot_index_from(b->addr);aot_index[k].block!=i;k++);
+      AOT_CHECK(aot_install((int)aot_index[k].vaddr)==0,"%08x is not installed",aot_index[k].vaddr);
+      invalidate_block(p);
+      for(;k<aot_nentries&&aot_index[k].vaddr-b->addr<len;k++) if(aot_index[k].block==i&&get_clean(&g_dev.r4300,aot_index[k].vaddr,~0u)) still=1;
+      if(still&&kept++<10) fprintf(stderr,"new_dynarec AOT check: %08x (ROM %x) still runs unchecked after a write to page %05x\n",b->addr,b->rom,p);
+    }
+    for(p=first;p<=last;p++) invalidate_block(p);
+    memcpy(at,saved,len);
+  }
+  for(i=0;i<4096;i++) { ll_clear(jump_in+i); ll_clear(jump_dirty+i); }
+  fprintf(stderr,"new_dynarec AOT check: %lu blocks lie over more than one page; %lu times one outlived a write to a page of its\n",over,kept);
+  return kept;
+}
+
 static void aot_check_image(void)
 {
   struct r4300_core *r4300=&g_dev.r4300;
@@ -311,6 +324,7 @@ static void aot_check_image(void)
   FILE *list=aot_cfg.log?fopen(aot_cfg.log,"w"):NULL;
   AOT_CHECK(pristine&&(list||!aot_cfg.log),"no memory, or cannot write %s",aot_cfg.log);
   if(how&&*how) AOT_CHECK((sscanf(how,"%d:%d/%d",&trials,&part,&parts)==3||sscanf(how,"%d",&trials)==1)&&trials>0&&part>=0&&part<parts,"M64P_AOT_CHECK=%s is not trials[:part/parts]",how);
+  unsigned long outlived=part==0?aot_check_pages():0;
   aot_checking=1;
   aot_ck.fake_pc=st->fake_pc;
   for(j=0;j<4;j++) st->rounding_modes[j]|=1<<25; // a CTC1 of the block's keeps the default NaN
@@ -396,6 +410,7 @@ static void aot_check_image(void)
           int no=0;
           if(!(classes>>c&1)) continue;
           met[c]++;
+          if(!(ways>>c&1)) continue; // equal with the interpreter's own
           r=aot_check_interpret(&s0,&left,ways&~(1u<<c),&other);
           d=r!=1||aot_check_differs(&other,&left,dead,dead_upper,&no,say,sizeof say);
           for(j=0;j<n&&!d;j++) if(ram[touched[j]]!=stored[j]) { snprintf(say,sizeof say," memory;"); d=1; }
@@ -430,5 +445,5 @@ static void aot_check_image(void)
   for(j=0;j<AOT_CLASSES;j++) fprintf(stderr,"new_dynarec AOT check: %lu trials met %s; in %lu of them the interpreter's own result for it differs\n",met[j],aot_class_name[j],apart[j]);
   fprintf(stderr,"new_dynarec AOT check: %lu entries differ, in %lu trials\n",bad_entries,differ);
   fflush(stderr);
-  _exit(bad_entries?3:0);
+  _exit(bad_entries||outlived?3:0);
 }

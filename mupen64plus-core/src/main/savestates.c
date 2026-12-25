@@ -947,7 +947,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
         {
 #ifdef NEW_DYNAREC
             stop_after_jal = GETDATA(curr, uint32_t);
-            if (new_dynarec_aot_admitted()) stop_after_jal = 1;
+            if (new_dynarec_aot_holds_flag()) stop_after_jal = 1;
 #else
             curr += sizeof(uint32_t);
 #endif
