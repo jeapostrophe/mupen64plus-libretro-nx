@@ -97,12 +97,14 @@ static int aot_checking;    // a block run by itself (arm64/aot_check.c): each w
 static void *aot_check_left(u_int vaddr);
 static void aot_check_interrupt(void);
 static void aot_clear_dead(void);
+static void aot_dead_back(void);
 #else
 #define aot_decode_only 0
 #define aot_checking 0
 #define aot_check_left(vaddr) NULL
 #define aot_check_interrupt() ((void)0)
 #define aot_clear_dead() ((void)0)
+#define aot_dead_back() ((void)0)
 #endif
 
 #if defined(__APPLE__)
@@ -3223,6 +3225,7 @@ void dynarec_gen_interrupt(void)
     }
 
     gen_interrupt(r4300);
+    aot_dead_back();
 }
 
 /**** Register allocation ****/

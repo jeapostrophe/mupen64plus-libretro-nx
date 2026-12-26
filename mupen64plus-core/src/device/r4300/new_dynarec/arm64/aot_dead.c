@@ -4,7 +4,8 @@
  * hold an older value too. Which are old depends on where blocks are cut, so the JIT's RAM and an image's part there,
  * on words nothing reads. With M64P_DEAD_REGISTERS=clear each interrupt first clears every register that the
  * guest's own code, from where it was interrupted, writes before it reads, whatever way it goes (aot_dead). Then RAM is
- * equal on every frame, or the two runs differ in something that is read. */
+ * equal on every frame, or the two runs differ in something that is read. Where no handler was entered the block goes
+ * on from its own middle and may test its branch only then (do_ccstub), so the registers get their values back. */
 
 /* What instruction w reads and writes, a bit a register, HI 32 and LO 33; its kind of jump: 0 none, 1 a branch, 2 a likely
  * one, 3 always taken; or -1 for a call, a return, a trap and whatever else is not followed: that reads all */
@@ -85,6 +86,9 @@ static uint64_t aot_dead(u_int from)
   return all&~live;
 }
 
+static int64_t *aot_dead_reg(struct new_dynarec_hot_state *st, int r) { return r==HIREG?&st->hi:r==LOREG?&st->lo:&st->regs[r]; }
+static int64_t aot_dead_was[LOREG+1];
+static uint64_t aot_dead_cleared;
 static void aot_clear_dead(void)
 {
   static int on=-1;
@@ -93,7 +97,14 @@ static void aot_clear_dead(void)
   if(!on) return;
   uint64_t dead=aot_dead((u_int)st->pcaddr);
   int r;
-  for(r=1;r<32;r++) if(dead>>r&1) st->regs[r]=0;
-  if(dead>>HIREG&1) st->hi=0;
-  if(dead>>LOREG&1) st->lo=0;
+  for(r=1;r<=LOREG;r++) if(dead>>r&1) { int64_t *reg=aot_dead_reg(st,r); aot_dead_was[r]=*reg; *reg=0; }
+  aot_dead_cleared=dead;
+}
+
+static void aot_dead_back(void)
+{
+  struct new_dynarec_hot_state *st=&g_dev.r4300.new_dynarec_hot_state;
+  int r;
+  if(!st->pending_exception) for(r=1;r<=LOREG;r++) if(aot_dead_cleared>>r&1) *aot_dead_reg(st,r)=aot_dead_was[r];
+  aot_dead_cleared=0;
 }
