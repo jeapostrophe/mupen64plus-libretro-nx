@@ -96,11 +96,13 @@ static int aot_decode_only; // a compile stops after pass 2, whose results aot_d
 static int aot_checking;    // a block run by itself (arm64/aot_check.c): each way out of it ends there
 static void *aot_check_left(u_int vaddr);
 static void aot_check_interrupt(void);
+static void aot_clear_dead(void);
 #else
 #define aot_decode_only 0
 #define aot_checking 0
 #define aot_check_left(vaddr) NULL
 #define aot_check_interrupt() ((void)0)
+#define aot_clear_dead() ((void)0)
 #endif
 
 #if defined(__APPLE__)
@@ -3201,6 +3203,7 @@ void* cop1_unusable(void)
 void dynarec_gen_interrupt(void)
 {
     if(aot_checking) { aot_check_interrupt(); return; }
+    aot_clear_dead();
     struct r4300_core* r4300 = &g_dev.r4300;
     struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state;
     cp0_update_count(r4300);
@@ -3614,7 +3617,12 @@ void multdiv_alloc(struct regstat *current,int i)
   //  case 0x1F: DDIVU
   clear_const(current,rs1[i]);
   clear_const(current,rs2[i]);
+#if NEW_DYNAREC == NEW_DYNAREC_ARM64
+  // a division by r0, or of it, is a division like any other (multdiv_assemble_arm64)
+  if((rs1[i]&&rs2[i])||(opcode2[i]&2))
+#else
   if(rs1[i]&&rs2[i])
+#endif
   {
     if((opcode2[i]&4)==0) // 32-bit
     {

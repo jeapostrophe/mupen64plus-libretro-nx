@@ -94,12 +94,38 @@ static int aot_always(u_int w)
   return w>>27==1||(w>>26==0&&((w&63)==8||(w&63)==9))||w>>16==0x1000;
 }
 
+/* M64P_AOT_DIVISIONS, for the block check: a segment no game has, a block for each multiply and divide with each way
+ * it can have r0 or a constant 0 for an operand (few games hold any of those), its words put over the
+ * end of the ROM in memory. The image made with it is for the check alone, whose process puts them there too. */
+#define AOT_DIVISION_WORDS 6
+#define AOT_DIVISIONS 48
+static u_int aot_divisions_rom(void)
+{
+  return ((u_int)g_rom_size&~0xfffu)-0x1000;
+}
+
+static int aot_write_divisions(void)
+{
+  static const u_int operands[6]={4<<21|5<<16,4<<21,5<<16,0,4<<21|4<<16,4<<21|5<<16}; // a0 and a1, r0 for one or both, a0 twice
+  const char *on=getenv("M64P_AOT_DIVISIONS");
+  u_int *to=(u_int*)aot_rom()+aot_divisions_rom()/4, k;
+  if(!on||!*on) return 0;
+  for(k=0;k<AOT_DIVISIONS;k++,to+=AOT_DIVISION_WORDS) {
+    to[0]=k/8==5?0x24050000:0;     // ADDIU a1,r0,0: a divisor the compiler knows
+    to[1]=operands[k/8]|(0x18+k%8);
+    to[2]=0x1012; to[3]=0x1810;    // MFLO v0; MFHI v1
+    to[4]=0x03e00008; to[5]=0;     // JR ra
+  }
+  return 1;
+}
+
 static void aot_add_segs(void)
 {
   const u_int *rom=aot_rom();
   const char *at=getenv("M64P_AOT_TABLE");
   u_int size=(u_int)g_rom_size, v=rom[2], end=v+0x100000, k, row;
   char name[12];
+  if(aot_write_divisions()) aot_add_seg("divide",aot_divisions_rom(),0x807f0000,0x807f0000+4*AOT_DIVISIONS*AOT_DIVISION_WORDS,0x807f0000+4*AOT_DIVISIONS*AOT_DIVISION_WORDS,1);
   AOT_CHECK(size>0x1000&&v>>28==8,"the ROM's header starts the game at %08x",v);
   if(end-v>size-0x1000) end=v+size-0x1000; // the boot code loads 1 MB, or the rest of the ROM
   if(at&&*at) {
@@ -203,6 +229,7 @@ static void aot_find(void)
   int j, more;
   u_int k;
   for(j=0;j<aot_nsegs;j++) if(aot_segs[j].alone||!strcmp(aot_segs[j].name,"main")) aot_lead(j,aot_segs[j].v,AOT_FLOW);
+  for(j=0;j<aot_nsegs;j++) if(!strcmp(aot_segs[j].name,"divide")) for(k=0;k<AOT_DIVISIONS;k++) aot_lead(j,aot_segs[j].v+4*AOT_DIVISION_WORDS*k,AOT_FLOW);
   aot_close();
   for(j=0;j<aot_nsegs;j++) {
     struct aot_seg *s=&aot_segs[j];

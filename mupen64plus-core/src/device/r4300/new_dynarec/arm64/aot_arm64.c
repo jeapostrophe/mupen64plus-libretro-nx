@@ -1050,5 +1050,6 @@ void *aot_interp_run(void)
 
 #ifdef RT_TRACE
 #include "aot_rom.c"
+#include "aot_dead.c"
 #include "aot_check.c"
 #endif

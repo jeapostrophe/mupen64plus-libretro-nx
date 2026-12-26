@@ -1289,6 +1289,12 @@ static void emit_storereg(int r, int hr)
   output_w32(0xb9000000|((offset>>2)<<10)|(FP<<5)|hr);
 }
 
+static void emit_not64(int rs,int rt)
+{
+  assem_debug("mvn %s,%s",regname64[rt],regname64[rs]);
+  output_w32(0xaa200000|rs<<16|WZR<<5|rt);
+}
+
 static void emit_test(int rs, int rt)
 {
   assem_debug("tst %s,%s",regname[rs],regname[rt]);
@@ -1543,6 +1549,14 @@ static void emit_shlimm(int rs,u_int imm,int rt)
   //if(imm==1) ...
   assem_debug("lsl %s,%s,#%d",regname[rt],regname[rs],imm);
   output_w32(0x53000000|((31-imm)+1)<<16|(31-imm)<<10|rs<<5|rt);
+}
+
+static void emit_sarimm64(int rs,u_int imm,int rt)
+{
+  assert(imm>0);
+  assert(imm<64);
+  assem_debug("asr %s,%s,#%d",regname64[rt],regname64[rs],imm);
+  output_w32(0x9340fc00|imm<<16|rs<<5|rt);
 }
 
 static void emit_shlimm64(int rs,u_int imm,int rt)
@@ -4202,6 +4216,10 @@ static void float_assemble(int i,struct regstat *i_regs)
   }
 }
 
+/* A division by zero leaves what the interpreter leaves (mips_instructions.def, DIV): HI the numerator, LO -1, or 1
+ * where a signed numerator is negative. The host's quotient is then 0 and its remainder the numerator, so LO alone is
+ * put right. Games do divide by zero and use the result (retro-trainer RT-132: Sin & Punishment, at 800a99b0); it was
+ * whatever the host's registers held, so no two runs were sure to go alike. */
 static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
 {
   //  case 0x18: MULT
@@ -4212,7 +4230,7 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
   //  case 0x1D: DMULTU
   //  case 0x1E: DDIV
   //  case 0x1F: DDIVU
-  if(rs1[i]&&rs2[i])
+  if((rs1[i]&&rs2[i])||(opcode2[i]&2)) // a division has r0 for an operand too: WZR
   {
     if((opcode2[i]&4)==0) // 32-bit
     {
@@ -4241,24 +4259,30 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
 #ifndef INTERPRET_DIV
       if((opcode2[i]==0x1A) || (opcode2[i]==0x1B))
       {
-        signed char numerator=get_reg(i_regs->regmap,rs1[i]);
-        signed char denominator=get_reg(i_regs->regmap,rs2[i]);
+        signed char numerator=rs1[i]?get_reg(i_regs->regmap,rs1[i]):WZR;
+        signed char denominator=rs2[i]?get_reg(i_regs->regmap,rs2[i]):WZR;
         assert(numerator>=0);
         assert(denominator>=0);
         signed char quotient=get_reg(i_regs->regmap,LOREG);
         signed char remainder=get_reg(i_regs->regmap,HIREG);
         assert(quotient>=0);
         assert(remainder>=0);
-        emit_test(denominator,denominator);
-        intptr_t jaddr=(intptr_t)out;
-        emit_jeq(0); // Division by zero
-
         if(opcode2[i]==0x1A) //DIV
           emit_sdiv(numerator,denominator,quotient);
         else if(opcode2[i]==0x1B) //DIVU
           emit_udiv(numerator,denominator,quotient);
 
         emit_msub(quotient,denominator,numerator,remainder);
+        emit_test(denominator,denominator);
+        intptr_t jaddr=(intptr_t)out;
+        emit_jne(0);
+        if(opcode2[i]==0x1A) { // ~(2*sign): 1 where it is negative, else -1
+          emit_sarimm(numerator,31,quotient);
+          emit_shlimm(quotient,1,quotient);
+          emit_not(quotient,quotient);
+        }
+        else
+          emit_movimm(-1,quotient);
         set_jump_target(jaddr,(intptr_t)out);
       }
       else
@@ -4348,10 +4372,10 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
 #ifndef INTERPRET_DIV64
       if((opcode2[i]==0x1E)||(opcode2[i]==0x1F))
       {
-        signed char numh=get_reg(i_regs->regmap,rs1[i]|64);
-        signed char numl=get_reg(i_regs->regmap,rs1[i]);
-        signed char denomh=get_reg(i_regs->regmap,rs2[i]|64);
-        signed char denoml=get_reg(i_regs->regmap,rs2[i]);
+        signed char numh=rs1[i]?get_reg(i_regs->regmap,rs1[i]|64):WZR;
+        signed char numl=rs1[i]?get_reg(i_regs->regmap,rs1[i]):WZR;
+        signed char denomh=rs2[i]?get_reg(i_regs->regmap,rs2[i]|64):WZR;
+        signed char denoml=rs2[i]?get_reg(i_regs->regmap,rs2[i]):WZR;
         assert(numh>=0);
         assert(numl>=0);
         assert(denomh>=0);
@@ -4367,9 +4391,6 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
 
         emit_mov(denoml,quoh);
         emit_orrshlimm64(denomh,32,quoh);
-        emit_test64(quoh,quoh);
-        intptr_t jaddr=(intptr_t)out;
-        emit_jeq(0); // Division by zero
         emit_mov(numl,quol);
         emit_orrshlimm64(numh,32,quol);
 
@@ -4383,12 +4404,22 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
           emit_udiv64(quol,quoh,reml);
           emit_msub64(reml,quoh,quol,remh);
         }
+        emit_test64(quoh,quoh);
+        intptr_t jaddr=(intptr_t)out;
+        emit_jne(0);
+        if(opcode2[i]==0x1E) { // as DIV's, of the 64-bit numerator
+          emit_sarimm64(quol,63,reml);
+          emit_shlimm64(reml,1,reml);
+          emit_not64(reml,reml);
+        }
+        else
+          emit_not64(WZR,reml);
+        set_jump_target(jaddr,(intptr_t)out);
 
         emit_mov(reml,quol);
         emit_shrimm64(reml,32,quoh);
         emit_mov(remh,reml);
         emit_shrimm64(remh,32,remh);
-        set_jump_target(jaddr,(intptr_t)out);
       }
       else
 #endif
@@ -4445,8 +4476,6 @@ static void multdiv_assemble_arm64(int i,struct regstat *i_regs)
   else
   {
     // Multiply by zero is zero.
-    // MIPS does not have a divide by zero exception.
-    // The result is undefined, we return zero.
     signed char hr=get_reg(i_regs->regmap,HIREG);
     signed char lr=get_reg(i_regs->regmap,LOREG);
     if(hr>=0) emit_zeroreg(hr);
