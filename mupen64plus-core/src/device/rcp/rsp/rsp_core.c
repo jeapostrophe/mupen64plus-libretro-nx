@@ -410,7 +410,7 @@ void rsp_kick(void)
 
 #ifdef RT_TRACE
 /* M64P_RSP_IMEM=<file>: each different content of IMEM, 4 KB each in the order met, seen at a task's start and after
- * each of CXD4's DMAs into it: which programs a game runs (retro-trainer's cores/aot/mupen64plus_next/rsp-imem.py) */
+ * each of CXD4's DMAs: which programs a game runs (retro-trainer's cores/aot/mupen64plus_next/rsp-imem.py) */
 static void note_imem(const struct rsp_core* sp)
 {
     enum { MOST = 4096 };
@@ -470,8 +470,7 @@ void rsp_dma_ends(uint64_t began)
 #else
     (void)began;
 #endif
-    if (g_dev.sp.regs[SP_MEM_ADDR_REG] & 0x1000)
-        note_imem(&g_dev.sp);
+    note_imem(&g_dev.sp);
 }
 
 /* The plugin may come back before the task's end, to be called again for the rest: the task counts when it ends */

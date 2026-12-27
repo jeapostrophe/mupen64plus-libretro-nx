@@ -7,13 +7,13 @@
 
 /*
  * M64P_RSP_TRIALS=<n> runs each task n times more with words of its command list or of the program's data changed at
- * random, both ways again, to reach what no recorded play does; one the interpreter can't end within a budget is
- * dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
+ * random, both ways again, to reach what no recorded play does; one the interpreter can't end within a budget, or
+ * that runs into words with no meaning (su.c's leftover), is dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
  */
 enum { RAM = 0x800000, BUDGET = 4000000 };
 struct snapshot {
     unsigned char sp[0x2000];
-    u32 cr[16], mi, sr[32];
+    u32 cr[16], mi, pc, sr[32];
     i16 vr[32][8], acc[3][8], ne[8], co[8], clip[8], comp[8], vce[8];
     s32 div_in, div_out;
     int dph, timeout;
@@ -24,8 +24,7 @@ static struct {
     int on, trials;
     struct snapshot *start, *interpreted, *compiled;
     uint64_t seed, tasks, altered, dropped, differ;
-    int budget;                 /* what counted runs have left */
-    uint64_t ran[0x400];        /* by word of IMEM, while the first program is there */
+    int budget;                 /* the instructions a run may still interpret */
 } check;
 
 static void take(struct snapshot* s)
@@ -36,6 +35,7 @@ static void take(struct snapshot* s)
     for (i = 0; i < 16; i++)
         s->cr[i] = *CR[i];
     s->mi = GET_RCP_REG(MI_INTR_REG);
+    s->pc = GET_RCP_REG(SP_PC_REG);
     memcpy(s->sr, SR, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(s->vr[i], VR[i], sizeof(s->vr[i]));
@@ -55,6 +55,7 @@ static void put_back(const struct snapshot* s)
     for (i = 0; i < 16; i++)
         *CR[i] = s->cr[i];
     GET_RCP_REG(MI_INTR_REG) = s->mi;
+    GET_RCP_REG(SP_PC_REG) = s->pc;
     memcpy(SR, s->sr, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(VR[i], s->vr[i], sizeof(s->vr[i]));
@@ -107,7 +108,7 @@ static int parts(const char* what)
     if (check.differ++ < 20) {
 #define IN(member) if (i >= offsetof(struct snapshot, member) && i < offsetof(struct snapshot, member) + sizeof(a->member)) \
         fprintf(stderr, "RSP check: %s after task %llu: they part first at " #member " + 0x%zx\n", what, (unsigned long long)check.tasks, i - offsetof(struct snapshot, member));
-        IN(sp) IN(cr) IN(mi) IN(sr) IN(vr) IN(acc) IN(ne) IN(co) IN(clip) IN(comp) IN(vce) IN(div_in) IN(div_out) IN(dph)
+        IN(sp) IN(cr) IN(mi) IN(pc) IN(sr) IN(vr) IN(acc) IN(ne) IN(co) IN(clip) IN(comp) IN(vce) IN(div_in) IN(div_out) IN(dph)
         IN(timeout) IN(reads) IN(ram)
 #undef IN
     }
@@ -134,14 +135,16 @@ static void run_checked(void)
     if (check.trials == 0)
         return;
     memcpy(real, check.interpreted, sizeof(*real));
+    altering = 1;
     for (i = 0; i < check.trials; i++) {
         const uint64_t seed = check.seed;
 
         put_back(check.start);
         alter();
         check.budget = BUDGET;
+        leftover = 0;
         run_counted();
-        if (check.budget <= 0) {
+        if (check.budget <= 0 || leftover) {
             check.dropped++;
             continue;
         }
@@ -154,6 +157,7 @@ static void run_checked(void)
         check.altered++;
         parts("an altered task");
     }
+    altering = 0;
     put_back(real);
 }
 
@@ -178,26 +182,13 @@ static void check_begins(void)
     memset(check.compiled, 0, sizeof(struct snapshot));
 }
 
-/* The check's sums, and the words of the first program that nothing ran, as an image is let go */
+/* The check's sums, as an image is let go */
 static void check_ends(void)
 {
-    uint32_t i, never = 0;
-
     if (!check.on)
         return;
     fprintf(stderr, "RSP check: %llu tasks and %llu altered ones compared (%llu dropped), %llu differ\n", (unsigned long long)check.tasks,
             (unsigned long long)check.altered, (unsigned long long)check.dropped, (unsigned long long)check.differ);
-    if (aot.count != 0) {
-        const struct aot_program* p = &aot.programs[0];
-
-        fprintf(stderr, "RSP check: words never run:");
-        for (i = p->at / 4; i < (p->at + p->size) / 4; i++)
-            if (check.ran[i] == 0) {
-                never++;
-                fprintf(stderr, " %03x", 4 * i);
-            }
-        fprintf(stderr, "; %u of %u\n", never, p->size / 4);
-    }
     free(check.start); free(check.interpreted); free(check.compiled);
     memset(&check, 0, sizeof(check));
 }

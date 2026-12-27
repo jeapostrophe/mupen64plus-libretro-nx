@@ -100,12 +100,26 @@ extern uint64_t rsp_dma_begins(void);
 extern void rsp_dma_ends(uint64_t began);
 /* A DMA wrote to IMEM since aot_run.c last looked */
 static int imem_written;
+#ifdef RT_TRACE
+/* aot_check.c is running an altered task, whose DMAs may go anywhere: one past RDRAM's end is left out, both ways */
+static int altering;
+/* A reserved branch ran, which goes where the last jump before it went: only words that are no code do, and where a
+ * compiled program's last jump went is not kept */
+static int leftover;
+#define LEFT_OUT(length) (altering && (*CR[0x1] & 0x00FFFFFFul) + (((length) & 0xFFF) + 1 + ((length) >> 20)) \
+    * ((((length) >> 12) & 0xFF) + 1) > 0x00800000ul)
+#else
+#define LEFT_OUT(length) 0
+#endif
 static void MT_DMA_READ_LENGTH(unsigned int rt)
 {
     uint64_t began = rsp_dma_begins();
     *CR[0x2] = SR[rt] | 07;
+    if (LEFT_OUT(*CR[0x2]))
+        return;
     SP_DMA_READ();
-    imem_written |= (*CR[0x0] & 0x1000) != 0;
+    /* one that starts in DMEM runs on into IMEM */
+    imem_written |= (*CR[0x0] & 0x1000) || (*CR[0x0] & 0xFFF) + ((*CR[0x2] & 0xFFF) + 1) * (((*CR[0x2] >> 12) & 0xFF) + 1) > 0x1000;
     rsp_dma_ends(began);
     return;
 }
@@ -113,6 +127,8 @@ static void MT_DMA_WRITE_LENGTH(unsigned int rt)
 {
     uint64_t began = rsp_dma_begins();
     *CR[0x3] = SR[rt] | 07;
+    if (LEFT_OUT(*CR[0x3]))
+        return;
     SP_DMA_WRITE();
     rsp_dma_ends(began);
     return;
@@ -1858,6 +1874,9 @@ static INLINE int REGIMM(SELF_ u32 inst, u32 PC)
         set_PC(self_ PC + 4*inst + SLOT_OFF);
         break;
     default:
+#ifdef RT_TRACE
+        leftover = 1;
+#endif
         res_S();
     }
     return 1;
@@ -2052,8 +2071,8 @@ static INLINE void COP2(u32 inst)
 #include "aot_check.c"
 #endif
 
-/* With `compiled`, the programs of the image that is open run what they can; with `counted`, aot_check.c's budget and
- * its count of the words run */
+/* With `compiled`, the programs of the image that is open run what they can; with `counted`, aot_check.c's budget
+ * is kept */
 static inline __attribute__((always_inline)) void run(const int compiled, const int counted)
 {
     register u32 PC;
@@ -2071,14 +2090,8 @@ static inline __attribute__((always_inline)) void run(const int compiled, const 
         if (compiled)
             aot.interpreted += began;
 #ifdef RT_TRACE
-        if (counted) {
-            if (--check.budget <= 0)
-                goto RSP_halted_CPU_exit_point;
-            if (imem_written || aot.unchecked)
-                aot_look();
-            if (aot.there[0])
-                check.ran[FIT_IMEM(PC) / 4]++;
-        }
+        if (counted && --check.budget <= 0)
+            goto RSP_halted_CPU_exit_point;
 #endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
 #ifdef EMULATE_STATIC_PC
@@ -2208,8 +2221,8 @@ EX:
         continue;
 set_branch_delay:
 #ifdef RT_TRACE
-        if (counted && aot.there[0])
-            check.ran[FIT_IMEM(PC) / 4]++;
+        if (counted && --check.budget <= 0) /* a jump in every delay slot never comes round to the loop's top */
+            goto RSP_halted_CPU_exit_point;
 #endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
         PC = FIT_IMEM(temp_PC);
@@ -2223,7 +2236,7 @@ RSP_halted_CPU_exit_point:
 
 #ifdef RT_TRACE
 static NOINLINE void run_counted(void) { run(0, 1); }
-static NOINLINE void run_compiled(void) { run(1, 0); }
+static NOINLINE void run_compiled(void) { check.budget = 2 * BUDGET; run(1, 1); }
 #endif
 
 NOINLINE void run_task(void)
