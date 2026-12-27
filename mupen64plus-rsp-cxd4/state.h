@@ -7,7 +7,7 @@
 #define _STATE_H_
 
 /*
- * The interpreter's are globals. A program compiled ahead of time (RSP_AOT: aot.c, which the emitter's
+ * The interpreter's are globals. A program compiled ahead of time (RSP_AOT: aot.h, which the emitter's
  * output includes) has the same bodies over a struct of its own, `cpu`, which every body it calls is inlined
  * into, so the compiler keeps the registers in the host's. SELF is the parameter that carries it, SELF_ the same
  * before others, and self, self_ the arguments: nothing at all in the interpreter.

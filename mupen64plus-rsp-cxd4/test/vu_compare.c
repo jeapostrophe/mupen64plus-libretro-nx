@@ -1,5 +1,5 @@
 /* vu_compare A.dylib B.dylib [TRIALS]: every vector instruction, its moves, loads and stores, and LW and SW, TRIALS times over random
- * and edge values in two builds of body.c, compared in all they can write. Exit 1 where any differs. */
+ * and edge values, and the vector loads and stores at every address and element, in two builds of body.c, compared in all they can write. Exit 1 where any differs. */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +77,10 @@ int main(int argc, char** argv)
             else if (kind >= 92) inst = (kind == 92 ? 043u : 053u) << 26 | (inst & 0x03ffffff);
             else inst = (kind < 80 ? 062u : 072u) << 26 | (inst & 0x03ff07ff) | (kind - 68) % 12 << 11;
             fill(&in);
+            if (kind >= 68 && kind < 92 && t < 0x10000) { /* first, every element at every address of DMEM */
+                inst = (inst & ~0x03E007FFu) | 1u << 21 | (uint32_t)(t >> 12) << 7;
+                in.sr[1] = (uint32_t)(t & 0xFFF);
+            }
             a = in; b = in;
             fa(&a, inst); fb(&b, inst);
             if (memcmp(&a, &b, sizeof(a)) && !differ++) {
