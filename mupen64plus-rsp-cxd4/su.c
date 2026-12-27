@@ -103,8 +103,8 @@ static int imem_written;
 #ifdef RT_TRACE
 /* aot_check.c is running an altered task, whose DMAs may go anywhere: one past RDRAM's end is left out, both ways */
 static int altering;
-/* A reserved branch ran, which goes where the last jump before it went: only words that are no code do, and where a
- * compiled program's last jump went is not kept */
+/* What only words that are no code do was done: a reserved branch, which goes where the last jump before it went (where a
+ * compiled program's last jump went is not kept), or a kick */
 static int leftover;
 #define LEFT_OUT(length) (altering && (*CR[0x1] & 0x00FFFFFFul) + (((length) & 0xFFF) + 1 + ((length) >> 20)) \
     * ((((length) >> 12) & 0xFF) + 1) > 0x00800000ul)
@@ -192,6 +192,12 @@ static void MT_CMD_START(unsigned int rt)
 }
 static void MT_CMD_END(unsigned int rt)
 {
+#ifdef RT_TRACE
+    if (altering) { /* no audio draws: it runs what is no code, whose commands would have the GPU write to RDRAM */
+        leftover = 1;
+        return;
+    }
+#endif
     if (GET_RCP_REG(DPC_BUFBUSY_REG))
         message("MTC0\nCMD_END"); /* This is just CA-related. */
     GET_RCP_REG(DPC_END_REG) = SR[rt] & 0xFFFFFFF8ul;
@@ -2071,24 +2077,27 @@ static INLINE void COP2(u32 inst)
 #include "aot_check.c"
 #endif
 
-/* With `compiled`, the programs of the image that is open run what they can; with `counted`, aot_check.c's budget
- * is kept */
-static inline __attribute__((always_inline)) void run(const int compiled, const int counted)
+/* How run goes: all of the task; or, with an image open (run_programs), until something may let a program take over,
+ * which is a DMA into IMEM, and where one is there already (LOOK) a JR too. Told apart as constants, so that a task no
+ * program is for, or a game with no image, is interpreted with no test an instruction. */
+enum { ALL, UNTIL_WRITTEN, LOOK };
+
+/* Interprets from SP_PC on: 1 if it came back before the task's end, for the way it was told. With `counted`,
+ * aot_check.c's budget is kept. */
+static INLINE int run(const int how, const int counted)
 {
     register u32 PC;
-    int look = compiled, began = 0;
+    int look = 0, more = 0;
 
-    aot.unchecked = 1;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
     for (;;) {
-        if (compiled && (look || imem_written)) {
-            look = 0;
-            PC = aot_enter(FIT_IMEM(PC), &began);
-            if (PC & RSP_AOT_ENDED)
+        if (how == LOOK) {
+            if (look) {
+                more = 1;
                 goto RSP_halted_CPU_exit_point;
+            }
+            aot.interpreted += aot.began;
         }
-        if (compiled)
-            aot.interpreted += began;
 #ifdef RT_TRACE
         if (counted && --check.budget <= 0)
             goto RSP_halted_CPU_exit_point;
@@ -2113,7 +2122,7 @@ EX:
             case -1: /* BREAK */
                 goto RSP_halted_CPU_exit_point;
             case +1: /* JR and JALR */
-                look = compiled;
+                look = 1;
                 JUMP;
             }
             break;
@@ -2169,6 +2178,10 @@ EX:
             COP0(inst_word);
             if (GET_RCP_REG(SP_STATUS_REG) & SP_STATUS_HALT)
                 goto RSP_halted_CPU_exit_point;
+            if (how != ALL && imem_written) {
+                more = 1;
+                goto RSP_halted_CPU_exit_point;
+            }
             break;
         case 022:
             COP2(inst_word);
@@ -2231,12 +2244,42 @@ set_branch_delay:
     }
 RSP_halted_CPU_exit_point:
     GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(PC);
-    return;
+    return more;
+}
+
+/* Each on its own: several of these loops in one function cost each of them some 5% */
+static NOINLINE void run_all(void) { run(ALL, 0); }
+static NOINLINE int run_until_written(void) { return run(UNTIL_WRITTEN, 0); }
+static NOINLINE int run_looking(void) { return run(LOOK, 0); }
+#ifdef RT_TRACE
+static NOINLINE void run_counted(void) { run(ALL, 1); }
+static NOINLINE int run_looking_counted(void) { return run(LOOK, 1); }
+#endif
+
+/* A task with an image open */
+static void run_programs(const int counted)
+{
+    int more;
+
+    aot.unchecked = 1;
+    aot.began = 0;
+    do {
+        const u32 pc = aot_enter(FIT_IMEM(GET_RCP_REG(SP_PC_REG)));
+
+        GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(pc);
+        if (pc & RSP_AOT_ENDED)
+            return;
+#ifdef RT_TRACE
+        if (counted)
+            more = run_looking_counted();
+        else
+#endif
+        more = aot.any || aot.began ? run_looking() : run_until_written();
+    } while (more);
 }
 
 #ifdef RT_TRACE
-static NOINLINE void run_counted(void) { run(0, 1); }
-static NOINLINE void run_compiled(void) { check.budget = 2 * BUDGET; run(1, 1); }
+static void run_compiled(void) { check.budget = 2 * BUDGET; run_programs(1); }
 #endif
 
 NOINLINE void run_task(void)
@@ -2248,8 +2291,8 @@ NOINLINE void run_task(void)
     }
 #endif
     if (aot.count != 0)
-        run(1, 0);
+        run_programs(0);
     else
-        run(0, 0);
+        run_all();
 }
 #endif

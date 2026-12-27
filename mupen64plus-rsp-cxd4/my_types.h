@@ -393,7 +393,9 @@ typedef void(*p_func)(void);
 #define NOINLINE    __declspec(noinline)
 #define ALIGNED     _declspec(align(16))
 #elif defined(__GNUC__)
-#ifdef RSP_AOT /* state.h: every body has to be inlined, or the registers live in memory */
+#if defined(RSP_AOT) || defined(__clang__)
+/* In a compiled program every body has to be, or its registers live in memory (state.h). In the interpreter the loop is
+ * compiled more than once (su.c, run), and a compiler that sees two calls of a body leaves it a call, for each instruction. */
 #define INLINE      inline __attribute__((always_inline))
 #else
 #define INLINE      inline

@@ -20,7 +20,8 @@ static struct {
     rsp_aot_run run;
     const unsigned char* rom;
     int unchecked;              /* IMEM may have changed since `there` was found */
-    int there[AOT_MOST];
+    int there[AOT_MOST], any;
+    int began;                  /* a program ran in this task */
     uint64_t tasks, interpreted; /* tasks a program ran in; and instructions interpreted in them after it began */
 } aot;
 
@@ -78,13 +79,14 @@ static void aot_look(void)
 {
     uint32_t i;
 
+    aot.any = 0;
     for (i = 0; i < aot.count; i++)
-        aot.there[i] = memcmp(IMEM + aot.programs[i].at, aot.rom + aot.programs[i].rom, aot.programs[i].size) == 0;
+        aot.any |= aot.there[i] = memcmp(IMEM + aot.programs[i].at, aot.rom + aot.programs[i].rom, aot.programs[i].size) == 0;
     imem_written = aot.unchecked = 0;
 }
 
 /* Runs what programs can from pc on: where they stopped, with RSP_AOT_ENDED if the task did */
-static u32 aot_enter(u32 pc, int* began)
+static u32 aot_enter(u32 pc)
 {
     for (;;) {
         const u32 from = pc;
@@ -100,8 +102,8 @@ static u32 aot_enter(u32 pc, int* began)
         pc = aot.run(&aot_host, i, pc);
         if (pc == from && !imem_written)
             return pc; /* no entry of it */
-        aot.tasks += !*began;
-        *began = 1;
+        aot.tasks += !aot.began;
+        aot.began = 1;
         if (pc & RSP_AOT_ENDED)
             return pc;
     }
