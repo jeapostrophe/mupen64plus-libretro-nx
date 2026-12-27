@@ -1,0 +1,108 @@
+/******************************************************************************\
+* retro-trainer PLAN RT-150: running the programs an image holds (host.h).     *
+* License: CC0, as the rest of CXD4.                                           *
+\******************************************************************************/
+
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+/*
+ * run_task looks here where a program can begin or change: as a task starts, after a DMA into IMEM, and where a JR goes.
+ * A program runs only while IMEM holds its words, compared with the ROM's whenever they may have changed, so changed code
+ * can't run as old code. Whatever no program covers, or a jump none knows, is interpreted until the next such place.
+ */
+enum { AOT_MOST = 16 };
+struct aot_program { uint32_t at, rom, size; };
+static struct {
+    const struct aot_program* programs;
+    uint32_t count;
+    rsp_aot_run run;
+    const unsigned char* rom;
+    int unchecked;              /* IMEM may have changed since `there` was found */
+    int there[AOT_MOST];
+    uint64_t tasks, interpreted; /* tasks a program ran in; and instructions interpreted in them after it began */
+} aot;
+
+static void aot_break(void) { SP_BREAK(); }
+
+static struct rsp_host aot_host = {
+    SR, VR, VACC, cf_ne, cf_co, cf_clip, cf_comp, cf_vce, &DivIn, &DivOut, &DPH, NULL, NULL, &imem_written,
+    SP_CP0_MF, SP_CP0_MT, aot_break
+};
+
+#ifdef RT_TRACE
+static void check_begins(void);
+static void check_ends(void);
+#endif
+
+/* The two symbols of the image now open (host.h) and the game's ROM, its words in the host's order as IMEM's are; or
+ * NULLs, for none. Answers why the image's programs won't be run, or NULL. */
+const char* rsp_aot_image(const uint32_t* meta, void* run, const void* rom, uint32_t rom_size)
+{
+    uint32_t i;
+
+#ifdef RT_TRACE
+    check_ends();
+#endif
+    memset(&aot, 0, sizeof(aot));
+    if (meta == NULL || run == NULL)
+        return "it has none";
+    if (meta[0] != RSP_AOT_MAGIC || meta[1] != RSP_AOT_VERSION)
+        return "they are of another version";
+    if (meta[2] > AOT_MOST)
+        return "they are too many";
+    aot.programs = (const struct aot_program*)&meta[3];
+    for (i = 0; i < meta[2]; i++) {
+        const struct aot_program* p = &aot.programs[i];
+        if (p->at > 0x1000 || p->size > 0x1000 - p->at || p->rom > rom_size || p->size > rom_size - p->rom)
+            return "one lies outside IMEM or the ROM";
+    }
+    aot.run = (rsp_aot_run)run;
+    aot.rom = rom;
+    aot.count = meta[2];
+#ifdef RT_TRACE
+    check_begins();
+#endif
+    return NULL;
+}
+
+/* Tasks a compiled program ran in, and the instructions interpreted in those once it had begun, since the image was opened */
+void rsp_aot_counts(uint64_t out[2])
+{
+    out[0] = aot.tasks;
+    out[1] = aot.interpreted;
+}
+
+static void aot_look(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < aot.count; i++)
+        aot.there[i] = memcmp(IMEM + aot.programs[i].at, aot.rom + aot.programs[i].rom, aot.programs[i].size) == 0;
+    imem_written = aot.unchecked = 0;
+}
+
+/* Runs what programs can from pc on: where they stopped, with RSP_AOT_ENDED if the task did */
+static u32 aot_enter(u32 pc, int* began)
+{
+    for (;;) {
+        const u32 from = pc;
+        uint32_t i;
+
+        if (imem_written || aot.unchecked)
+            aot_look();
+        for (i = 0; i < aot.count; i++)
+            if (aot.there[i] && pc - aot.programs[i].at < aot.programs[i].size)
+                break;
+        if (i == aot.count)
+            return pc;
+        pc = aot.run(&aot_host, i, pc);
+        if (pc == from && !imem_written)
+            return pc; /* no entry of it */
+        aot.tasks += !*began;
+        *began = 1;
+        if (pc & RSP_AOT_ENDED)
+            return pc;
+    }
+}

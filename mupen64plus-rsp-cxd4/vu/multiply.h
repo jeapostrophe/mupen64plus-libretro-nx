@@ -22,9 +22,9 @@
  * signed or unsigned muplication of fractions
  */
 VECTOR_EXTERN
-    VMULF  (v16 vs, v16 vt);
+    VMULF  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMULU  (v16 vs, v16 vt);
+    VMULU  (SELF_ v16 vs, v16 vt);
 /*
  *  VRNDP  (v16 vs, v16 vt); # was on Ultra64 RCP but removed
  *  VMULQ  (v16 vs, v16 vt); # was on Ultra64 RCP but removed
@@ -34,21 +34,21 @@ VECTOR_EXTERN
  * double-precision multiplication of fractions
  */
 VECTOR_EXTERN
-    VMUDL  (v16 vs, v16 vt);
+    VMUDL  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMUDM  (v16 vs, v16 vt);
+    VMUDM  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMUDN  (v16 vs, v16 vt);
+    VMUDN  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMUDH  (v16 vs, v16 vt);
+    VMUDH  (SELF_ v16 vs, v16 vt);
 
 /*
  * signed or unsigned accumulative multiplication and VMACQ
  */
 VECTOR_EXTERN
-    VMACF  (v16 vs, v16 vt);
+    VMACF  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMACU  (v16 vs, v16 vt);
+    VMACU  (SELF_ v16 vs, v16 vt);
 /*
  *  VRNDN  (v16 vs, v16 vt); # was on Ultra64 RCP but removed
  *  VMACQ  (v16 vs, v16 vt); # mentioned probably by mistake in RSP manual
@@ -58,13 +58,13 @@ VECTOR_EXTERN
  * double-precision accumulative multiplication
  */
 VECTOR_EXTERN
-    VMADL  (v16 vs, v16 vt);
+    VMADL  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMADM  (v16 vs, v16 vt);
+    VMADM  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMADN  (v16 vs, v16 vt);
+    VMADN  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMADH  (v16 vs, v16 vt);
+    VMADH  (SELF_ v16 vs, v16 vt);
 
 /*
  * an useful idea I thought of for the single-precision multiplies

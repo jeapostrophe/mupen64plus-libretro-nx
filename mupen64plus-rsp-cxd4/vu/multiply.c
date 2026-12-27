@@ -26,7 +26,7 @@
 #define _mm_mullo_epu16(dst, src) \
     _mm_mullo_epi16(dst, src)
 
-static INLINE void SIGNED_CLAMP_AM(pi16 VD)
+static INLINE void SIGNED_CLAMP_AM(SELF_ pi16 VD)
 { /* typical sign-clamp of accumulator-mid (bits 31:16) */
     v16 dst, src;
     v16 pvd, pvs;
@@ -41,7 +41,7 @@ static INLINE void SIGNED_CLAMP_AM(pi16 VD)
     return;
 }
 #else
-static INLINE void SIGNED_CLAMP_AM(pi16 VD)
+static INLINE void SIGNED_CLAMP_AM(SELF_ pi16 VD)
 { /* typical sign-clamp of accumulator-mid (bits 31:16) */
     i16 hi[N], lo[N];
     register int i;
@@ -65,13 +65,13 @@ static INLINE void SIGNED_CLAMP_AM(pi16 VD)
 }
 #endif
 
-static INLINE void UNSIGNED_CLAMP(pi16 VD)
+static INLINE void UNSIGNED_CLAMP(SELF_ pi16 VD)
 { /* sign-zero hybrid clamp of accumulator-mid (bits 31:16) */
     ALIGNED i16 temp[N];
     i16 cond[N];
     register int i;
 
-    SIGNED_CLAMP_AM(temp); /* no direct map in SSE, but closely based on this */
+    SIGNED_CLAMP_AM(self_ temp); /* no direct map in SSE, but closely based on this */
     for (i = 0; i < N; i++)
         cond[i] = -(temp[i] >  VACC_M[i]); /* VD |= -(ACC47..16 > +32767) */
     for (i = 0; i < N; i++)
@@ -81,13 +81,13 @@ static INLINE void UNSIGNED_CLAMP(pi16 VD)
     return;
 }
 
-static INLINE void SIGNED_CLAMP_AL(pi16 VD)
+static INLINE void SIGNED_CLAMP_AL(SELF_ pi16 VD)
 { /* sign-clamp accumulator-low (bits 15:0) */
     ALIGNED i16 temp[N];
     i16 cond[N];
     register int i;
 
-    SIGNED_CLAMP_AM(temp); /* no direct map in SSE, but closely based on this */
+    SIGNED_CLAMP_AM(self_ temp); /* no direct map in SSE, but closely based on this */
     for (i = 0; i < N; i++)
         cond[i] = (temp[i] != VACC_M[i]); /* result_clamped != result_raw ? */
     for (i = 0; i < N; i++)
@@ -97,7 +97,7 @@ static INLINE void SIGNED_CLAMP_AL(pi16 VD)
     return;
 }
 
-INLINE static void do_macf(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_macf(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     i32 product[N];
     u32 addend[N];
@@ -121,11 +121,11 @@ INLINE static void do_macf(pi16 VD, pi16 VS, pi16 VT)
         VACC_H[i] -= (product[i] < 0);
     for (i = 0; i < N; i++)
         VACC_H[i] += addend[i] >> 16;
-    SIGNED_CLAMP_AM(VD);
+    SIGNED_CLAMP_AM(self_ VD);
     return;
 }
 
-INLINE static void do_macu(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_macu(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     i32 product[N];
     u32 addend[N];
@@ -149,11 +149,11 @@ INLINE static void do_macu(pi16 VD, pi16 VS, pi16 VT)
         VACC_H[i] -= (product[i] < 0);
     for (i = 0; i < N; i++)
         VACC_H[i] += addend[i] >> 16;
-    UNSIGNED_CLAMP(VD);
+    UNSIGNED_CLAMP(self_ VD);
     return;
 }
 
-VECTOR_OPERATION VMULF(v16 vs, v16 vt)
+VECTOR_OPERATION VMULF(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 negative;
@@ -220,12 +220,12 @@ VECTOR_OPERATION VMULF(v16 vs, v16 vt)
         VACC_M[i] = (product[i].UW & 0x0000FFFF0000) >> 16;
     for (i = 0; i < N; i++)
         VACC_H[i] = -(product[i].SW < 0); /* product>>32 & 0xFFFF */
-    SIGNED_CLAMP_AM(V_result);
+    SIGNED_CLAMP_AM(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMULU(v16 vs, v16 vt)
+VECTOR_OPERATION VMULU(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 negative;
@@ -284,12 +284,12 @@ VECTOR_OPERATION VMULU(v16 vs, v16 vt)
         VACC_M[i] = (product[i].UW & 0x0000FFFF0000) >> 16;
     for (i = 0; i < N; i++)
         VACC_H[i] = -(product[i].SW < 0); /* product>>32 & 0xFFFF */
-    UNSIGNED_CLAMP(V_result);
+    UNSIGNED_CLAMP(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMUDL(v16 vs, v16 vt)
+VECTOR_OPERATION VMUDL(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vs = _mm_mulhi_epu16(vs, vt);
@@ -313,7 +313,7 @@ VECTOR_OPERATION VMUDL(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMUDM(v16 vs, v16 vt)
+VECTOR_OPERATION VMUDM(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 prod_hi, prod_lo;
@@ -352,7 +352,7 @@ VECTOR_OPERATION VMUDM(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMUDN(v16 vs, v16 vt)
+VECTOR_OPERATION VMUDN(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 prod_hi, prod_lo;
@@ -390,7 +390,7 @@ VECTOR_OPERATION VMUDN(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMUDH(v16 vs, v16 vt)
+VECTOR_OPERATION VMUDH(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 prod_high;
@@ -426,12 +426,12 @@ VECTOR_OPERATION VMUDH(v16 vs, v16 vt)
         VACC_M[i] = (s16)(product[i].W >>  0); /* product[i].HW[HES(0) >> 1] */
     for (i = 0; i < N; i++)
         VACC_H[i] = (s16)(product[i].W >> 16); /* product[i].HW[HES(2) >> 1] */
-    SIGNED_CLAMP_AM(V_result);
+    SIGNED_CLAMP_AM(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMACF(v16 vs, v16 vt)
+VECTOR_OPERATION VMACF(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -445,7 +445,7 @@ VECTOR_OPERATION VMACF(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_macf(VD, VS, VT);
+    do_macf(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -456,7 +456,7 @@ VECTOR_OPERATION VMACF(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMACU(v16 vs, v16 vt)
+VECTOR_OPERATION VMACU(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -470,7 +470,7 @@ VECTOR_OPERATION VMACU(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_macu(VD, VS, VT);
+    do_macu(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -481,7 +481,7 @@ VECTOR_OPERATION VMACU(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMADL(v16 vs, v16 vt)
+VECTOR_OPERATION VMADL(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 acc_hi, acc_md, acc_lo;
@@ -551,12 +551,12 @@ VECTOR_OPERATION VMADL(v16 vs, v16 vt)
         VACC_M[i] = addend[i].UW & 0x0000FFFF;
     for (i = 0; i < N; i++)
         VACC_H[i] += addend[i].UW >> 16;
-    SIGNED_CLAMP_AL(V_result);
+    SIGNED_CLAMP_AL(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMADM(v16 vs, v16 vt)
+VECTOR_OPERATION VMADM(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 acc_hi, acc_md, acc_lo;
@@ -614,12 +614,12 @@ VECTOR_OPERATION VMADM(v16 vs, v16 vt)
         VACC_M[i] = addend[i].UW & 0x0000FFFF;
     for (i = 0; i < N; i++)
         VACC_H[i] += addend[i].UW >> 16;
-    SIGNED_CLAMP_AM(V_result);
+    SIGNED_CLAMP_AM(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMADN(v16 vs, v16 vt)
+VECTOR_OPERATION VMADN(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 acc_hi, acc_md, acc_lo;
@@ -695,12 +695,12 @@ VECTOR_OPERATION VMADN(v16 vs, v16 vt)
         VACC_M[i] = addend[i].UW & 0x0000FFFF;
     for (i = 0; i < N; i++)
         VACC_H[i] += addend[i].UW >> 16;
-    SIGNED_CLAMP_AL(V_result);
+    SIGNED_CLAMP_AL(self_ V_result);
     return;
 #endif
 }
 
-VECTOR_OPERATION VMADH(v16 vs, v16 vt)
+VECTOR_OPERATION VMADH(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     v16 acc_mid;
@@ -748,7 +748,7 @@ VECTOR_OPERATION VMADH(v16 vs, v16 vt)
         VACC_M[i] += (i16)product[i].SW;
     for (i = 0; i < N; i++)
         VACC_H[i] += (addend[i].UW >> 16) + (product[i].SW >> 16);
-    SIGNED_CLAMP_AM(V_result);
+    SIGNED_CLAMP_AM(self_ V_result);
     return;
 #endif
 }

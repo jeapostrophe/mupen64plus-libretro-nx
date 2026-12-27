@@ -27,6 +27,9 @@
  *     else
  *         dest = element_b;
  */
+#ifdef RSP_AOT
+INLINE
+#endif
 static void merge(pi16 VD, pi16 cmp, pi16 pass, pi16 fail)
 {
     register int i;
@@ -45,7 +48,7 @@ static void merge(pi16 VD, pi16 cmp, pi16 pass, pi16 fail)
     return;
 }
 
-INLINE static void do_lt(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_lt(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     i16 cn[N];
     i16 eq[N];
@@ -73,7 +76,7 @@ INLINE static void do_lt(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_eq(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_eq(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     register int i;
 
@@ -96,7 +99,7 @@ INLINE static void do_eq(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_ne(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_ne(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     register int i;
 
@@ -119,7 +122,7 @@ INLINE static void do_ne(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_ge(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_ge(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     i16 ce[N];
     i16 eq[N];
@@ -147,7 +150,7 @@ INLINE static void do_ge(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_cl(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_cl(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     ALIGNED u16 VB[N], VC[N];
     ALIGNED i16 eq[N], ge[N], le[N];
@@ -221,7 +224,7 @@ INLINE static void do_cl(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_ch(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_ch(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     ALIGNED i16 VC[N];
     ALIGNED i16 eq[N], ge[N], le[N];
@@ -298,7 +301,7 @@ INLINE static void do_ch(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_cr(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_cr(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     ALIGNED i16 ge[N], le[N], sn[N];
     ALIGNED i16 VC[N];
@@ -343,14 +346,14 @@ INLINE static void do_cr(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void do_mrg(pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_mrg(SELF_ pi16 VD, pi16 VS, pi16 VT)
 {
     merge(VACC_L, cf_comp, VS, VT);
     vector_copy(VD, VACC_L);
     return;
 }
 
-VECTOR_OPERATION VLT(v16 vs, v16 vt)
+VECTOR_OPERATION VLT(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -364,7 +367,7 @@ VECTOR_OPERATION VLT(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_lt(VD, VS, VT);
+    do_lt(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -375,7 +378,7 @@ VECTOR_OPERATION VLT(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VEQ(v16 vs, v16 vt)
+VECTOR_OPERATION VEQ(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -389,7 +392,7 @@ VECTOR_OPERATION VEQ(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_eq(VD, VS, VT);
+    do_eq(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -400,7 +403,7 @@ VECTOR_OPERATION VEQ(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VNE(v16 vs, v16 vt)
+VECTOR_OPERATION VNE(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -414,7 +417,7 @@ VECTOR_OPERATION VNE(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_ne(VD, VS, VT);
+    do_ne(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -425,7 +428,7 @@ VECTOR_OPERATION VNE(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VGE(v16 vs, v16 vt)
+VECTOR_OPERATION VGE(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -439,7 +442,7 @@ VECTOR_OPERATION VGE(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_ge(VD, VS, VT);
+    do_ge(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -450,7 +453,7 @@ VECTOR_OPERATION VGE(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VCL(v16 vs, v16 vt)
+VECTOR_OPERATION VCL(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -464,7 +467,7 @@ VECTOR_OPERATION VCL(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_cl(VD, VS, VT);
+    do_cl(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -475,7 +478,7 @@ VECTOR_OPERATION VCL(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VCH(v16 vs, v16 vt)
+VECTOR_OPERATION VCH(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -489,7 +492,7 @@ VECTOR_OPERATION VCH(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_ch(VD, VS, VT);
+    do_ch(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -500,7 +503,7 @@ VECTOR_OPERATION VCH(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VCR(v16 vs, v16 vt)
+VECTOR_OPERATION VCR(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -514,7 +517,7 @@ VECTOR_OPERATION VCR(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_cr(VD, VS, VT);
+    do_cr(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -525,7 +528,7 @@ VECTOR_OPERATION VCR(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMRG(v16 vs, v16 vt)
+VECTOR_OPERATION VMRG(SELF_ v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -539,7 +542,7 @@ VECTOR_OPERATION VMRG(v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_mrg(VD, VS, VT);
+    do_mrg(self_ VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;

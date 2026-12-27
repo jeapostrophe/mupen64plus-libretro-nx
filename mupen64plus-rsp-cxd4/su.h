@@ -20,7 +20,9 @@
 #include <stdio.h>
 
 #include "my_types.h"
+#ifndef RSP_AOT
 #include "rsp.h"
+#endif
 
 #define EXTERN_COMMAND_LIST_GBI
 #define EXTERN_COMMAND_LIST_ABI
@@ -114,12 +116,14 @@ typedef enum {
     S8 = fp
 } GPR_specifier;
 
+#ifndef RSP_AOT
 extern RSP_INFO RSP_INFO_NAME;
 extern pu8 DRAM;
 extern pu8 DMEM;
 extern pu8 IMEM;
 
 extern u8 conf[32];
+#endif
 
 /*
  * general-purpose scalar registers
@@ -127,7 +131,9 @@ extern u8 conf[32];
  * based on the MIPS instruction set architecture but without most of the
  * original register names (for example, no kernel-reserved registers)
  */
+#ifndef RSP_AOT
 extern u32 SR[32];
+#endif
 
 #define FIT_IMEM(PC)    ((PC) & 0xFFFu & 0xFFCu)
 
@@ -164,7 +170,7 @@ extern int MF_SP_STATUS_TIMEOUT;
 
 #define SLOT_OFF    ((BASE_OFF) + 0x000)
 #define LINK_OFF    ((BASE_OFF) + 0x004)
-extern void set_PC(unsigned int address);
+RSP_EXTERN void set_PC(SELF_ unsigned int address);
 
 /*
  * If the client CPU's shift amount is exactly 5 bits for a 32-bit source,
@@ -262,13 +268,13 @@ extern pu32 CR[NUMBER_OF_CP0_REGISTERS];
 extern void SP_DMA_READ(void);
 extern void SP_DMA_WRITE(void);
 
-extern u16 rwR_VCE(void);
-extern void rwW_VCE(u16 VCE);
+RSP_EXTERN u16 rwR_VCE(SELF);
+RSP_EXTERN void rwW_VCE(SELF_ u16 VCE);
 
-extern void MFC2(unsigned int rt, unsigned int vs, unsigned int e);
-extern void MTC2(unsigned int rt, unsigned int vd, unsigned int e);
-extern void CFC2(unsigned int rt, unsigned int rd);
-extern void CTC2(unsigned int rt, unsigned int rd);
+RSP_EXTERN void MFC2(SELF_ unsigned int rt, unsigned int vs, unsigned int e);
+RSP_EXTERN void MTC2(SELF_ unsigned int rt, unsigned int vd, unsigned int e);
+RSP_EXTERN void CFC2(SELF_ unsigned int rt, unsigned int rd);
+RSP_EXTERN void CTC2(SELF_ unsigned int rt, unsigned int rd);
 
 /*** Modern pseudo-operations (not real instructions, but nice shortcuts) ***/
 extern void ULW(unsigned int rd, u32 addr);
@@ -286,9 +292,11 @@ extern void USW(unsigned int rs, u32 addr);
  */
 #include "vu/select.h"
 
+#ifndef RSP_AOT
 NOINLINE extern void res_S(void);
 
 extern void SP_CP0_MF(unsigned int rt, unsigned int rd);
+#endif
 
 /*
  * example syntax (basically the same for all LWC2/SWC2 ops):
@@ -305,6 +313,7 @@ typedef void(*mwc2_func)(
 extern mwc2_func LWC2[2 * 8*2];
 extern mwc2_func SWC2[2 * 8*2];
 
+#ifndef RSP_AOT
 extern void res_lsw(
     unsigned int vt,
     unsigned int element,
@@ -312,50 +321,52 @@ extern void res_lsw(
     unsigned int base
 );
 
+#endif
+
 /*** Scalar, Coprocessor Operations (vector unit, scalar cache transfers) ***/
-extern void LBV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LSV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LLV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LDV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SBV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SSV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SLV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SDV(unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LBV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LSV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LLV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LDV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SBV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SSV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SLV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SDV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group II vector loads and stores:
  * PV and UV (As of RCP implementation, XV and ZV are reserved opcodes.)
  */
-extern void LPV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LUV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SPV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SUV(unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LPV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LUV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SPV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SUV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group III vector loads and stores:
  * HV, FV, and AV (As of RCP implementation, AV opcodes are reserved.)
  */
-extern void LHV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LFV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SHV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SFV(unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LHV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LFV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SHV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SFV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group IV vector loads and stores:
  * QV and RV
  */
-extern void LQV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void LRV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SQV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SRV(unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LQV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LRV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SQV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SRV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group V vector loads and stores
  * TV and SWV (As of RCP implementation, LTWV opcode was undesired.)
  */
-extern void LTV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void SWV(unsigned vt, unsigned element, signed offset, unsigned base);
-extern void STV(unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void LTV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void SWV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
+RSP_EXTERN void STV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base);
 
 NOINLINE extern void run_task(void);
 

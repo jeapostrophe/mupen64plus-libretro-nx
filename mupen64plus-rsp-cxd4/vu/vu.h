@@ -20,6 +20,7 @@
 #endif
 
 #include "../my_types.h"
+#include "../state.h"
 
 #define N       8
 /* N:  number of processor elements in SIMD processor */
@@ -41,7 +42,9 @@
  * We are going to need this for vector operations doing scalar things.
  * The divides and VSAW need bit-wise information from the instruction word.
  */
+#ifndef RSP_AOT
 extern u32 inst_word;
+#endif
 
 /*
  * RSP virtual registers (of vector unit)
@@ -51,7 +54,9 @@ extern u32 inst_word;
  * For ?WC2 we may need to do byte-precision access just as directly.
  * This is amended by using the `VU_S` and `VU_B` macros defined in `rsp.h`.
  */
+#ifndef RSP_AOT
 ALIGNED extern i16 VR[32][N << VR_STATIC_WRAPAROUND];
+#endif
 
 /*
  * The RSP accumulator is a vector of 3 48-bit integers.  Nearly all of the
@@ -59,7 +64,9 @@ ALIGNED extern i16 VR[32][N << VR_STATIC_WRAPAROUND];
  *
  * Access dimensions would be VACC[8][3] but are inverted for SIMD benefits.
  */
+#ifndef RSP_AOT
 ALIGNED extern i16 VACC[3][N];
+#endif
 
 /*
  * When compiling without SSE2, we need to use a pointer to a destination
@@ -98,10 +105,18 @@ typedef pi16 v16;
 #define VECTOR_OPERATION    void
 #endif
 #define VECTOR_EXTERN       extern VECTOR_OPERATION
+#ifdef RSP_AOT
+#undef VECTOR_OPERATION
+#undef VECTOR_EXTERN
+#define VECTOR_OPERATION    static INLINE v16
+#define VECTOR_EXTERN       VECTOR_OPERATION
+#endif
 
+#ifndef RSP_AOT
 NOINLINE extern void message(const char* body);
 
 VECTOR_EXTERN (*COP2_C2[8*7 + 8])(v16, v16);
+#endif
 
 #ifdef ARCH_MIN_SSE2
 
@@ -238,6 +253,7 @@ VECTOR_EXTERN (*COP2_C2[8*7 + 8])(v16, v16);
  * VCF-2 is the compare extension flags register:  $vce.
  * There is no fourth RSP flags register.
  */
+#ifndef RSP_AOT
 extern u16 VCO;
 extern u16 VCC;
 extern u8 VCE;
@@ -247,14 +263,15 @@ ALIGNED extern i16 cf_co[N];
 ALIGNED extern i16 cf_clip[N];
 ALIGNED extern i16 cf_comp[N];
 ALIGNED extern i16 cf_vce[N];
+#endif
 
-extern u16 get_VCO(void);
-extern u16 get_VCC(void);
-extern u8 get_VCE(void);
+RSP_EXTERN u16 get_VCO(SELF);
+RSP_EXTERN u16 get_VCC(SELF);
+RSP_EXTERN u8 get_VCE(SELF);
 
-extern void set_VCO(u16 vco);
-extern void set_VCC(u16 vcc);
-extern void set_VCE(u8 vce);
+RSP_EXTERN void set_VCO(SELF_ u16 vco);
+RSP_EXTERN void set_VCC(SELF_ u16 vcc);
+RSP_EXTERN void set_VCE(SELF_ u8 vce);
 
 /*
  * shuffling convenience macros for Intel SIMD

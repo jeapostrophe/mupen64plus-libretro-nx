@@ -586,6 +586,22 @@ static int aot_read_meta(const u_int *meta, size_t words, const struct aot_image
   return 0;
 }
 
+/**** The RSP's programs, where the image holds them (retro-trainer PLAN RT-150; mupen64plus-rsp-cxd4's host.h) ****/
+#ifdef HAVE_LLE
+extern const char *rsp_aot_image(const uint32_t *meta, void *run, const void *rom, uint32_t rom_size);
+/* Hands CXD4 lib's programs, which M64P_RSP=interpret leaves unused; or none, where lib is NULL */
+static void aot_rsp_programs(void *lib)
+{
+  const char *how=getenv("M64P_RSP"), *why;
+  int off=how&&!strcmp(how,"interpret");
+  if(!lib) { rsp_aot_image(NULL,NULL,NULL,0); return; }
+  why=off?"M64P_RSP=interpret":rsp_aot_image((const uint32_t*)dlsym(lib,"rt_rsp_meta"),dlsym(lib,"rt_rsp_run"),aot_rom(),(uint32_t)g_rom_size);
+  fprintf(stderr,"new_dynarec AOT: the image's RSP programs %s%s\n",why?"are not run: ":"run",why?why:"");
+}
+#else
+static void aot_rsp_programs(void *lib) { (void)lib; }
+#endif
+
 static char *aot_image_path; // the image aot_blocks were read from, while one is open
 
 /* Open the image dylib at path and read its blocks, unless this core may not load it: then
@@ -623,6 +639,7 @@ static int aot_open_image(const char *path, char *why, size_t n)
     aot_format_uuid(h.emit_uuid,cu);
     snprintf(why,n,"%s: %u blocks, %u entries, %u bytes of code, emitted by core %s",path,aot_nblocks,aot_nentries,h.code_size,cu);
     fprintf(stderr,"new_dynarec AOT load: %s at %p\n",why,(void*)aot_code);
+    aot_rsp_programs(aot_lib);
   }
   return 0;
 refuse:
@@ -636,12 +653,22 @@ static void aot_release_image(void)
   free(aot_game.installed); memset(&aot_game,0,sizeof aot_game);
   aot_blocks=NULL; aot_nblocks=0; aot_index=NULL; aot_nentries=0; aot_code=NULL;
   free(aot_image_path); aot_image_path=NULL;
+  aot_rsp_programs(NULL);
   if(aot_lib) { dlclose(aot_lib); aot_lib=NULL; }
 }
 
 int new_dynarec_aot_admits(void)
 {
   char why[512];
+#ifdef RT_TRACE
+  // the RSP's programs from an image of their own beside the JIT: M64P_RSP_IMAGE, a dylib with host.h's two symbols
+  const char *rsp_image=getenv("M64P_RSP_IMAGE");
+  if(rsp_image&&!AOT_IMAGE_ONLY(aot_cfg.mode)) {
+    void *lib=dlopen(rsp_image,RTLD_NOW|RTLD_LOCAL);
+    AOT_CHECK(lib,"%s",dlerror());
+    aot_rsp_programs(lib);
+  }
+#endif
   if(aot_cfg.mode==AOT_OFF) {
     if(AOT_CAN_JIT) return 1;
     fprintf(stderr,"new_dynarec AOT: this core runs the dynarec only from an image, and none is configured: the cached interpreter runs\n");

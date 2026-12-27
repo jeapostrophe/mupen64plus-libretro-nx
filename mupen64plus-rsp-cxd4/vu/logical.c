@@ -15,7 +15,7 @@
 
 #include "logical.h"
 
-VECTOR_OPERATION VAND(v16 vs, v16 vt)
+VECTOR_OPERATION VAND(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_and(vs, vt);
@@ -29,7 +29,7 @@ VECTOR_OPERATION VAND(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VNAND(v16 vs, v16 vt)
+VECTOR_OPERATION VNAND(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_and(vt, vs);
@@ -47,7 +47,7 @@ VECTOR_OPERATION VNAND(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VOR(v16 vs, v16 vt)
+VECTOR_OPERATION VOR(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_or(vs, vt);
@@ -61,7 +61,7 @@ VECTOR_OPERATION VOR(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VNOR(v16 vs, v16 vt)
+VECTOR_OPERATION VNOR(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_or(vt, vs);
@@ -79,7 +79,7 @@ VECTOR_OPERATION VNOR(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VXOR(v16 vs, v16 vt)
+VECTOR_OPERATION VXOR(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_xor(vs, vt);
@@ -93,7 +93,7 @@ VECTOR_OPERATION VXOR(v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VNXOR(v16 vs, v16 vt)
+VECTOR_OPERATION VNXOR(SELF_ v16 vs, v16 vt)
 {
 #ifdef ARCH_MIN_SSE2
     vector_xor(vt, vs);

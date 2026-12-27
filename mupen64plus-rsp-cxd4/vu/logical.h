@@ -19,16 +19,16 @@
 #include "vu.h"
 
 VECTOR_EXTERN
-    VAND   (v16 vs, v16 vt);
+    VAND   (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VNAND  (v16 vs, v16 vt);
+    VNAND  (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VOR    (v16 vs, v16 vt);
+    VOR    (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VNOR   (v16 vs, v16 vt);
+    VNOR   (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VXOR   (v16 vs, v16 vt);
+    VXOR   (SELF_ v16 vs, v16 vt);
 VECTOR_EXTERN
-    VNXOR  (v16 vs, v16 vt);
+    VNXOR  (SELF_ v16 vs, v16 vt);
 
 #endif

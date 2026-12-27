@@ -2414,6 +2414,22 @@ RETRO_API int rt_rsp_times(uint64_t out[6])
    return rsp_task_times(out);
 }
 
+#ifdef HAVE_LLE
+extern void rsp_aot_counts(uint64_t out[2]); /* mupen64plus-rsp-cxd4/aot_run.c */
+#endif
+/* How many of those tasks ran a program of the AOT image, and the instructions still interpreted in them
+   (retro-trainer's RSP_COMPILED_SYMBOL). 0 in a core without CXD4. Not part of the libretro API. */
+RETRO_API int rt_rsp_compiled(uint64_t out[2])
+{
+#ifdef HAVE_LLE
+   rsp_aot_counts(out);
+   return 1;
+#else
+   (void)out;
+   return 0;
+#endif
+}
+
 /* Where that time went (rsp_core.h, RSP_SPLIT_*), for the same line (retro-trainer's RSP_SPLIT_SYMBOL). 0 where the
    core does not time it. Not part of the libretro API. */
 RETRO_API int rt_rsp_split(uint64_t out[RSP_SPLIT])

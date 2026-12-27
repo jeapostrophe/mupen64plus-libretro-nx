@@ -20,8 +20,11 @@
  * including modular interface structure to access configuration settings...
  * Some of the parallel timing features require perfect timing or configs.
  */
+#ifndef RSP_AOT
 #include "module.h"
+#endif
 
+#ifndef RSP_AOT
 u32 inst_word;
 
 u32 SR[32];
@@ -39,15 +42,22 @@ NOINLINE void res_S(void)
     return;
 }
 
-void set_PC(unsigned int address)
+#endif
+
+RSP_BODY void set_PC(SELF_ unsigned int address)
 {
+#ifdef RSP_AOT
+    cpu->target = FIT_IMEM(address);
+#else
     temp_PC = 0x04001000 + FIT_IMEM(address);
 #ifndef EMULATE_STATIC_PC
     stage = 1;
 #endif
+#endif
     return;
 }
 
+#ifndef RSP_AOT
 pu32 CR[NUMBER_OF_CP0_REGISTERS];
 u8 conf[32];
 
@@ -88,11 +98,14 @@ static void MT_DMA_DRAM(unsigned int rt)
 /* retro-trainer PLAN RT-150: what a DMA costs (mupen64plus-core's rsp_core.h) */
 extern uint64_t rsp_dma_begins(void);
 extern void rsp_dma_ends(uint64_t began);
+/* A DMA wrote to IMEM since aot_run.c last looked */
+static int imem_written;
 static void MT_DMA_READ_LENGTH(unsigned int rt)
 {
     uint64_t began = rsp_dma_begins();
     *CR[0x2] = SR[rt] | 07;
     SP_DMA_READ();
+    imem_written |= (*CR[0x0] & 0x1000) != 0;
     rsp_dma_ends(began);
     return;
 }
@@ -290,61 +303,72 @@ void SP_DMA_WRITE(void)
     return;
 }
 
+/* BREAK: retro-trainer's compiled programs end by it too (aot.h) */
+static void SP_BREAK(void)
+{
+    *CR[0x4] |= SP_STATUS_BROKE | SP_STATUS_HALT;
+    if (*CR[0x4] & SP_STATUS_INTR_BREAK) {
+        GET_RCP_REG(MI_INTR_REG) |= 0x00000001;
+        GET_RSP_INFO(CheckInterrupts)();
+    }
+}
+#endif
+
 /*** scalar, R4000 control flow manipulation ***/
 
-static INLINE void J(u32 inst)
+static INLINE void J(SELF_ u32 inst)
 {
-    set_PC(4 * inst);
+    set_PC(self_ 4 * inst);
 }
 
-static INLINE void JAL(u32 inst, u32 PC)
+static INLINE void JAL(SELF_ u32 inst, u32 PC)
 {
     SR[ra] = FIT_IMEM(PC + LINK_OFF);
-    set_PC(4 * inst);
+    set_PC(self_ 4 * inst);
 }
 
-static INLINE int BEQ(u32 inst, u32 PC)
+static INLINE int BEQ(SELF_ u32 inst, u32 PC)
 {
     const unsigned int rs = (inst >> 21) % (1 << 5);
     const unsigned int rt = (inst >> 16) % (1 << 5);
 
     if (!(SR[rs] == SR[rt]))
         return 0;
-    set_PC(PC + 4*inst + SLOT_OFF);
+    set_PC(self_ PC + 4*inst + SLOT_OFF);
     return 1;
 }
-static INLINE int BNE(u32 inst, u32 PC)
+static INLINE int BNE(SELF_ u32 inst, u32 PC)
 {
     const unsigned int rs = (inst >> 21) % (1 << 5);
     const unsigned int rt = (inst >> 16) % (1 << 5);
 
     if (!(SR[rs] != SR[rt]))
         return 0;
-    set_PC(PC + 4*inst + SLOT_OFF);
+    set_PC(self_ PC + 4*inst + SLOT_OFF);
     return 1;
 }
-static INLINE int BLEZ(u32 inst, u32 PC)
+static INLINE int BLEZ(SELF_ u32 inst, u32 PC)
 {
     const unsigned int rs = (inst >> 21) % (1 << 5);
 
     if (!((s32)SR[rs] <= 0))
         return 0;
-    set_PC(PC + 4*inst + SLOT_OFF);
+    set_PC(self_ PC + 4*inst + SLOT_OFF);
     return 1;
 }
-static INLINE int BGTZ(u32 inst, u32 PC)
+static INLINE int BGTZ(SELF_ u32 inst, u32 PC)
 {
     const unsigned int rs = (inst >> 21) % (1 << 5);
 
     if (!((s32)SR[rs] >  0))
         return 0;
-    set_PC(PC + 4*inst + SLOT_OFF);
+    set_PC(self_ PC + 4*inst + SLOT_OFF);
     return 1;
 }
 
 /*** scalar, R4000 bit-wise logical operations ***/
 
-static INLINE void ANDI(u32 inst)
+static INLINE void ANDI(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -353,7 +377,7 @@ static INLINE void ANDI(u32 inst)
     SR[rt] = SR[rs] & immediate;
     SR[zero] = 0x00000000;
 }
-static INLINE void ORI(u32 inst)
+static INLINE void ORI(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -362,7 +386,7 @@ static INLINE void ORI(u32 inst)
     SR[rt] = SR[rs] | immediate;
     SR[zero] = 0x00000000;
 }
-static INLINE void XORI(u32 inst)
+static INLINE void XORI(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -371,7 +395,7 @@ static INLINE void XORI(u32 inst)
     SR[rt] = SR[rs] ^ immediate;
     SR[zero] = 0x00000000;
 }
-static INLINE void LUI(u32 inst)
+static INLINE void LUI(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rt = (inst >> 16) % (1 << 5);
@@ -382,7 +406,7 @@ static INLINE void LUI(u32 inst)
 
 /*** scalar, R4000 arithmetic operations ***/
 
-static INLINE void ADDIU(u32 inst)
+static INLINE void ADDIU(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -391,7 +415,7 @@ static INLINE void ADDIU(u32 inst)
     SR[rt] = SR[rs] + (s16)(immediate);
     SR[zero] = 0x00000000;
 }
-static INLINE void SLTI(u32 inst)
+static INLINE void SLTI(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -400,7 +424,7 @@ static INLINE void SLTI(u32 inst)
     SR[rt] = ((s32)(SR[rs]) < (s16)(immediate)) ? 1 : 0;
     SR[zero] = 0x00000000;
 }
-static INLINE void SLTIU(u32 inst)
+static INLINE void SLTIU(SELF_ u32 inst)
 {
     const u16 immediate = (u16)(inst & 0x0000FFFFu);
     const unsigned int rs = (inst >> 21) % (1 << 5);
@@ -412,7 +436,7 @@ static INLINE void SLTIU(u32 inst)
 
 /*** scalar, R4000 memory loads and stores ***/
 
-static INLINE void LB(u32 inst)
+static INLINE void LB(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -424,7 +448,7 @@ static INLINE void LB(u32 inst)
     SR[rt] = (s8)SR[rt];
     SR[zero] = 0x00000000;
 }
-static INLINE void LH(u32 inst)
+static INLINE void LH(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -439,7 +463,7 @@ static INLINE void LH(u32 inst)
     SR[rt] = (s16)SR[rt];
     SR[zero] = 0x00000000;
 }
-static INLINE void LW(u32 inst)
+static INLINE void LW(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -453,7 +477,7 @@ static INLINE void LW(u32 inst)
     SR_B(rt, 3) = DMEM[BES(addr + 3) & 0x00000FFFul];
     SR[zero] = 0x00000000;
 }
-static INLINE void LBU(u32 inst)
+static INLINE void LBU(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -464,7 +488,7 @@ static INLINE void LBU(u32 inst)
     SR[rt] = DMEM[BES(addr) & 0x00000FFFul];
     SR[zero] = 0x00000000;
 }
-static INLINE void LHU(u32 inst)
+static INLINE void LHU(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -479,7 +503,7 @@ static INLINE void LHU(u32 inst)
     SR[zero] = 0x00000000;
 }
 
-static INLINE void SB(u32 inst)
+static INLINE void SB(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -489,7 +513,7 @@ static INLINE void SB(u32 inst)
     addr = SR[base] + offset;
     DMEM[BES(addr) & 0x00000FFFul] = (u8)(SR[rt] & 0xFFu);
 }
-static INLINE void SH(u32 inst)
+static INLINE void SH(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -500,7 +524,7 @@ static INLINE void SH(u32 inst)
     DMEM[BES(addr + 0) & 0x00000FFFul] = SR_B(rt, 2);
     DMEM[BES(addr + 1) & 0x00000FFFul] = SR_B(rt, 3);
 }
-static INLINE void SW(u32 inst)
+static INLINE void SW(SELF_ u32 inst)
 {
     u32 addr;
     const s16 offset = (s16)(inst & 0x0000FFFFul);
@@ -516,14 +540,14 @@ static INLINE void SW(u32 inst)
 
 /*** scalar, coprocessor operations (vector unit) ***/
 
-u16 rwR_VCE(void)
+RSP_BODY u16 rwR_VCE(SELF)
 { /* never saw a game try to read VCE out to a scalar GPR yet */
     register u16 ret_slot;
 
-    ret_slot = 0x00 | (u16)get_VCE();
+    ret_slot = 0x00 | (u16)get_VCE(self);
     return (ret_slot);
 }
-void rwW_VCE(u16 vce)
+RSP_BODY void rwW_VCE(SELF_ u16 vce)
 { /* never saw a game try to write VCE using a scalar GPR yet */
     register int i;
 
@@ -533,13 +557,7 @@ void rwW_VCE(u16 vce)
     return;
 }
 
-static u16 (*R_VCF[4])(void) = {
-    get_VCO,get_VCC,rwR_VCE,rwR_VCE,
-};
-static void (*W_VCF[4])(u16) = {
-    set_VCO,set_VCC,rwW_VCE,rwW_VCE,
-};
-void MFC2(unsigned int rt, unsigned int vs, unsigned int e)
+RSP_BODY void MFC2(SELF_ unsigned int rt, unsigned int vs, unsigned int e)
 {
     SR_B(rt, 2) = VR_B(vs, e);
     e = (e + 0x1) & 0xF;
@@ -548,27 +566,37 @@ void MFC2(unsigned int rt, unsigned int vs, unsigned int e)
     SR[zero] = 0x00000000;
     return;
 }
-void MTC2(unsigned int rt, unsigned int vd, unsigned int e)
+RSP_BODY void MTC2(SELF_ unsigned int rt, unsigned int vd, unsigned int e)
 {
     VR_B(vd, e+0x0) = SR_B(rt, 2);
     VR_B(vd, e+0x1) = SR_B(rt, 3);
     return; /* If element == 0xF, it does not matter; loads do not wrap over. */
 }
-void CFC2(unsigned int rt, unsigned int rd)
+RSP_BODY void CFC2(SELF_ unsigned int rt, unsigned int rd)
 {
-    SR[rt] = (s16)R_VCF[rd & 3]();
+    switch (rd & 3) {
+    case 0:  SR[rt] = (s16)get_VCO(self); break;
+    case 1:  SR[rt] = (s16)get_VCC(self); break;
+    default: SR[rt] = (s16)rwR_VCE(self); break;
+    }
     SR[zero] = 0x00000000;
     return;
 }
-void CTC2(unsigned int rt, unsigned int rd)
+RSP_BODY void CTC2(SELF_ unsigned int rt, unsigned int rd)
 {
-    W_VCF[rd & 3](SR[rt] & 0x0000FFFF);
+    const u16 vcf = SR[rt] & 0x0000FFFF;
+
+    switch (rd & 3) {
+    case 0:  set_VCO(self_ vcf); break;
+    case 1:  set_VCC(self_ vcf); break;
+    default: rwW_VCE(self_ vcf); break;
+    }
     return;
 }
 
 /*** scalar, coprocessor operations (vector unit, scalar cache transfers) ***/
 
-void LBV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LBV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -577,7 +605,7 @@ void LBV(unsigned vt, unsigned element, signed offset, unsigned base)
     VR_B(vt, e) = DMEM[BES(addr)];
     return;
 }
-void LSV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LSV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     signed int correction;
     register u32 addr;
@@ -597,7 +625,7 @@ void LSV(unsigned vt, unsigned element, signed offset, unsigned base)
     VR_S(vt, e) = *(pi16)(DMEM + addr - correction);
     return;
 }
-void LLV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LLV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     signed int correction;
     register u32 addr;
@@ -624,7 +652,7 @@ void LLV(unsigned vt, unsigned element, signed offset, unsigned base)
     VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + correction);
     return;
 }
-void LDV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LDV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -709,7 +737,7 @@ void LDV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void SBV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SBV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -718,7 +746,7 @@ void SBV(unsigned vt, unsigned element, signed offset, unsigned base)
     DMEM[BES(addr)] = VR_B(vt, e);
     return;
 }
-void SSV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SSV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -729,7 +757,7 @@ void SSV(unsigned vt, unsigned element, signed offset, unsigned base)
     DMEM[BES(addr)] = VR_B(vt, (e + 0x1) & 0xF);
     return;
 }
-void SLV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SLV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     signed int correction;
     register u32 addr;
@@ -750,7 +778,7 @@ void SLV(unsigned vt, unsigned element, signed offset, unsigned base)
     *(pi16)(DMEM + addr + correction) = VR_S(vt, e+0x2);
     return;
 }
-void SDV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SDV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -840,6 +868,7 @@ void SDV(unsigned vt, unsigned element, signed offset, unsigned base)
     return;
 }
 
+#ifndef RSP_AOT
 static char transfer_debug[32] = "?WC2    $v00[0x0], 0x000($00)";
 static const char digits[16] = {
     '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'
@@ -867,11 +896,13 @@ NOINLINE void res_lsw(
     return;
 }
 
+#endif
+
 /*
  * Group II vector loads and stores:
  * PV and UV (As of RCP implementation, XV and ZV are reserved opcodes.)
  */
-void LPV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LPV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register int b;
@@ -982,7 +1013,7 @@ void LPV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void LUV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LUV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1098,7 +1129,7 @@ void LUV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void SPV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SPV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1209,7 +1240,7 @@ void SPV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void SUV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SUV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1255,7 +1286,7 @@ void SUV(unsigned vt, unsigned element, signed offset, unsigned base)
  * Group III vector loads and stores:
  * HV, FV, and AV (As of RCP implementation, AV opcodes are reserved.)
  */
-void LHV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LHV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -1280,12 +1311,12 @@ void LHV(unsigned vt, unsigned element, signed offset, unsigned base)
     VR[vt][00] = DMEM[addr + HES(0x000)] << 7;
     return;
 }
-void LFV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LFV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 { /* Dummy implementation only:  Do any games execute this? */
     res_lsw(vt, element, offset, base);
     return;
 }
-void SHV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SHV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -1310,7 +1341,7 @@ void SHV(unsigned vt, unsigned element, signed offset, unsigned base)
     DMEM[addr + HES(0x000)] = (u8)(VR[vt][00] >> 7);
     return;
 }
-void SFV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SFV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     const unsigned int e = element;
@@ -1341,7 +1372,7 @@ void SFV(unsigned vt, unsigned element, signed offset, unsigned base)
  * Group IV vector loads and stores:
  * QV and RV
  */
-void LQV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LQV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1415,7 +1446,7 @@ void LQV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void LRV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LRV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1480,7 +1511,7 @@ void LRV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void SQV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SQV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1542,7 +1573,7 @@ void SQV(unsigned vt, unsigned element, signed offset, unsigned base)
     }
     return;
 }
-void SRV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SRV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int b;
@@ -1613,7 +1644,7 @@ void SRV(unsigned vt, unsigned element, signed offset, unsigned base)
  * Group V vector loads and stores
  * TV and SWV (As of RCP implementation, LTWV opcode was undesired.)
  */
-void LTV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void LTV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int i;
@@ -1636,12 +1667,12 @@ void LTV(unsigned vt, unsigned element, signed offset, unsigned base)
         VR[vt + i][(i - e/2) & 07] = *(pi16)(DMEM + addr + HES(2*i));
     return;
 }
-void SWV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void SWV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 { /* Dummy implementation only:  Do any games execute this? */
     res_lsw(vt, element, offset, base);
     return;
 }
-void STV(unsigned vt, unsigned element, signed offset, unsigned base)
+RSP_BODY void STV(SELF_ unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
     register unsigned int i;
@@ -1665,6 +1696,7 @@ void STV(unsigned vt, unsigned element, signed offset, unsigned base)
     return;
 }
 
+#ifndef RSP_AOT
 int temp_PC;
 #ifdef WAIT_FOR_CPU_HOST
 short MFC0_count[32];
@@ -1705,7 +1737,9 @@ static const unsigned char ei[1 << 4][N] = {
 };
 #endif
 
-static INLINE int SPECIAL(u32 inst, u32 PC)
+#endif
+
+static INLINE int SPECIAL(SELF_ u32 inst, u32 PC)
 {
     unsigned int rd, rs, rt;
 
@@ -1746,14 +1780,12 @@ static INLINE int SPECIAL(u32 inst, u32 PC)
      /* Fall through. */
     case 010: /* JR */
         rs = SPECIAL_DECODE_RS(inst);
-        set_PC(SR[rs]);
+        set_PC(self_ SR[rs]);
         return 1;
     case 015: /* BREAK */
-        *CR[0x4] |= SP_STATUS_BROKE | SP_STATUS_HALT;
-        if (*CR[0x4] & SP_STATUS_INTR_BREAK) {
-            GET_RCP_REG(MI_INTR_REG) |= 0x00000001;
-            GET_RSP_INFO(CheckInterrupts)();
-        }
+#ifndef RSP_AOT /* the emitter's own */
+        SP_BREAK();
+#endif
         return -1;
     case 040: /* ADD */
     case 041: /* ADDU */
@@ -1803,7 +1835,7 @@ static INLINE int SPECIAL(u32 inst, u32 PC)
     return 0;
 }
 
-static INLINE int REGIMM(u32 inst, u32 PC)
+static INLINE int REGIMM(SELF_ u32 inst, u32 PC)
 {
     const unsigned int base = (inst >> 21) % (1 << 5);
     const unsigned int rt   = (inst >> 16) % (1 << 5);
@@ -1815,7 +1847,7 @@ static INLINE int REGIMM(u32 inst, u32 PC)
     case 000: /* BLTZ */
         if (!((s32)SR[base] < 0))
             return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+        set_PC(self_ PC + 4*inst + SLOT_OFF);
         break;
     case 021: /* BGEZAL */
         SR[ra] = FIT_IMEM(PC + LINK_OFF);
@@ -1823,7 +1855,7 @@ static INLINE int REGIMM(u32 inst, u32 PC)
     case 001: /* BGEZ */
         if (!((s32)SR[base] >= 0))
             return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+        set_PC(self_ PC + 4*inst + SLOT_OFF);
         break;
     default:
         res_S();
@@ -1831,6 +1863,55 @@ static INLINE int REGIMM(u32 inst, u32 PC)
     return 1;
 }
 
+#ifdef ARCH_MIN_SSE2
+/* vt as the element of op, 020 to 037, gives it to a vector operation */
+static INLINE v16 element(SELF_ unsigned int op, unsigned int vt)
+{
+    v16 target;
+
+    switch (op) {
+    case 020:
+    case 021:
+        return *(v16 *)VR[vt];
+    case 022:
+    case 023:
+#ifdef __ARM_NEON__
+        target = (v16)vld1q_u16(&VR[vt][0 + op - 0x12]);
+        target = (v16)vshlq_n_u32((uint32x4_t)target, 16);
+        target = (v16)vorrq_u16((uint16x8_t)target,
+                                (uint16x8_t)vshrq_n_u32((uint32x4_t)target, 16));
+#else
+        shuffle_temporary[0] = VR[vt][0 + op - 0x12];
+        shuffle_temporary[2] = VR[vt][2 + op - 0x12];
+        shuffle_temporary[4] = VR[vt][4 + op - 0x12];
+        shuffle_temporary[6] = VR[vt][6 + op - 0x12];
+        target = *(v16 *)(&shuffle_temporary[0]);
+        target = _mm_shufflehi_epi16(target, _MM_SHUFFLE(2, 2, 0, 0));
+        target = _mm_shufflelo_epi16(target, _MM_SHUFFLE(2, 2, 0, 0));
+#endif
+        return target;
+    case 024:
+    case 025:
+    case 026:
+    case 027:
+#ifdef __ARM_NEON__
+        target = (v16)vcombine_s16(vdup_n_s16(VR[vt][0 + op - 0x14]),
+                                   vdup_n_s16(VR[vt][4 + op - 0x14]));
+#else
+        target = _mm_setzero_si128();
+        target = _mm_insert_epi16(target, VR[vt][0 + op - 0x14], 0);
+        target = _mm_insert_epi16(target, VR[vt][4 + op - 0x14], 4);
+        target = _mm_shufflehi_epi16(target, _MM_SHUFFLE(0, 0, 0, 0));
+        target = _mm_shufflelo_epi16(target, _MM_SHUFFLE(0, 0, 0, 0));
+#endif
+        return target;
+    default:
+        return _mm_set1_epi16(VR[vt][op - 0x18]);
+    }
+}
+#endif
+
+#ifndef RSP_AOT
 static INLINE void MWC2_load(u32 inst)
 {
     s16 offset;
@@ -1894,23 +1975,21 @@ static INLINE void COP2(u32 inst)
 #endif
 
     switch (op) {
-#ifdef ARCH_MIN_SSE2
-        v16 target;
-#else
+#ifndef ARCH_MIN_SSE2
         register unsigned int i;
 #endif
 
     case 000:
-        MFC2(vt, vs, vd >> 1);
+        MFC2(self_ vt, vs, vd >> 1);
         break;
     case 002:
-        CFC2(vt, vs);
+        CFC2(self_ vt, vs);
         break;
     case 004:
-        MTC2(vt, vs, vd >> 1);
+        MTC2(self_ vt, vs, vd >> 1);
         break;
     case 006:
-        CTC2(vt, vs);
+        CTC2(self_ vt, vs);
         break;
     case 020:
     case 021:
@@ -1924,21 +2003,7 @@ static INLINE void COP2(u32 inst)
     case 022:
     case 023:
 #ifdef ARCH_MIN_SSE2
-#ifdef __ARM_NEON__
-        target = (v16)vld1q_u16(&VR[vt][0 + op - 0x12]);
-        target = (v16)vshlq_n_u32((uint32x4_t)target, 16);
-        target = (v16)vorrq_u16((uint16x8_t)target,
-                                (uint16x8_t)vshrq_n_u32((uint32x4_t)target, 16));
-#else
-        shuffle_temporary[0] = VR[vt][0 + op - 0x12];
-        shuffle_temporary[2] = VR[vt][2 + op - 0x12];
-        shuffle_temporary[4] = VR[vt][4 + op - 0x12];
-        shuffle_temporary[6] = VR[vt][6 + op - 0x12];
-        target = *(v16 *)(&shuffle_temporary[0]);
-        target = _mm_shufflehi_epi16(target, _MM_SHUFFLE(2, 2, 0, 0));
-        target = _mm_shufflelo_epi16(target, _MM_SHUFFLE(2, 2, 0, 0));
-#endif
-        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], target);
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][(i & 0xE) + (e & 0x1)];
@@ -1951,17 +2016,7 @@ static INLINE void COP2(u32 inst)
     case 026:
     case 027:
 #ifdef ARCH_MIN_SSE2
-#ifdef __ARM_NEON__
-        target = (v16)vcombine_s16(vdup_n_s16(VR[vt][0 + op - 0x14]),
-                                   vdup_n_s16(VR[vt][4 + op - 0x14]));
-#else
-        target = _mm_setzero_si128();
-        target = _mm_insert_epi16(target, VR[vt][0 + op - 0x14], 0);
-        target = _mm_insert_epi16(target, VR[vt][4 + op - 0x14], 4);
-        target = _mm_shufflehi_epi16(target, _MM_SHUFFLE(0, 0, 0, 0));
-        target = _mm_shufflelo_epi16(target, _MM_SHUFFLE(0, 0, 0, 0));
-#endif
-        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], target);
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][(i & 0xC) + (e & 0x3)];
@@ -1978,10 +2033,7 @@ static INLINE void COP2(u32 inst)
     case 036:
     case 037:
 #ifdef ARCH_MIN_SSE2
-        *(v16 *)(VR[vd]) = COP2_C2[func](
-            *(v16 *)VR[vs],
-            _mm_set1_epi16(VR[vt][op - 0x18])
-        );
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][e % N];
@@ -1994,12 +2046,40 @@ static INLINE void COP2(u32 inst)
     }
 }
 
-NOINLINE void run_task(void)
+#include "host.h"
+#include "aot_run.c"
+#ifdef RT_TRACE
+#include "aot_check.c"
+#endif
+
+/* With `compiled`, the programs of the image that is open run what they can; with `counted`, aot_check.c's budget and
+ * its count of the words run */
+static inline __attribute__((always_inline)) void run(const int compiled, const int counted)
 {
     register u32 PC;
+    int look = compiled, began = 0;
 
+    aot.unchecked = 1;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
     for (;;) {
+        if (compiled && (look || imem_written)) {
+            look = 0;
+            PC = aot_enter(FIT_IMEM(PC), &began);
+            if (PC & RSP_AOT_ENDED)
+                goto RSP_halted_CPU_exit_point;
+        }
+        if (compiled)
+            aot.interpreted += began;
+#ifdef RT_TRACE
+        if (counted) {
+            if (--check.budget <= 0)
+                goto RSP_halted_CPU_exit_point;
+            if (imem_written || aot.unchecked)
+                aot_look();
+            if (aot.there[0])
+                check.ran[FIT_IMEM(PC) / 4]++;
+        }
+#endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
 #ifdef EMULATE_STATIC_PC
         PC = (PC + 0x004);
@@ -2016,60 +2096,61 @@ EX:
 #endif
         switch (inst_word >> 26) {
         case 000: /* SPECIAL */
-            switch (SPECIAL(inst_word, PC)) {
+            switch (SPECIAL(self_ inst_word, PC)) {
             case -1: /* BREAK */
                 goto RSP_halted_CPU_exit_point;
             case +1: /* JR and JALR */
+                look = compiled;
                 JUMP;
             }
             break;
         case 001: /* REGIMM */
-            if (REGIMM(inst_word, PC) != 0)
+            if (REGIMM(self_ inst_word, PC) != 0)
                 JUMP;
             break;
         case 002:
-            J(inst_word);
+            J(self_ inst_word);
             JUMP;
         case 003:
-            JAL(inst_word, PC);
+            JAL(self_ inst_word, PC);
             JUMP;
         case 004:
-            if (BEQ(inst_word, PC) != 0)
+            if (BEQ(self_ inst_word, PC) != 0)
                 JUMP;
             break;
         case 005:
-            if (BNE(inst_word, PC) != 0)
+            if (BNE(self_ inst_word, PC) != 0)
                 JUMP;
             break;
         case 006:
-            if (BLEZ(inst_word, PC) != 0)
+            if (BLEZ(self_ inst_word, PC) != 0)
                 JUMP;
             break;
         case 007:
-            if (BGTZ(inst_word, PC) != 0)
+            if (BGTZ(self_ inst_word, PC) != 0)
                 JUMP;
             break;
         case 010: /* ADDI:  Traps don't exist on the RCP. */
         case 011:
-            ADDIU(inst_word);
+            ADDIU(self_ inst_word);
             break;
         case 012:
-            SLTI(inst_word);
+            SLTI(self_ inst_word);
             break;
         case 013:
-            SLTIU(inst_word);
+            SLTIU(self_ inst_word);
             break;
         case 014:
-            ANDI(inst_word);
+            ANDI(self_ inst_word);
             break;
         case 015:
-            ORI(inst_word);
+            ORI(self_ inst_word);
             break;
         case 016:
-            XORI(inst_word);
+            XORI(self_ inst_word);
             break;
         case 017:
-            LUI(inst_word);
+            LUI(self_ inst_word);
             break;
         case 020:
             COP0(inst_word);
@@ -2080,28 +2161,28 @@ EX:
             COP2(inst_word);
             break;
         case 040:
-            LB(inst_word);
+            LB(self_ inst_word);
             break;
         case 041:
-            LH(inst_word);
+            LH(self_ inst_word);
             break;
         case 043:
-            LW(inst_word);
+            LW(self_ inst_word);
             break;
         case 044:
-            LBU(inst_word);
+            LBU(self_ inst_word);
             break;
         case 045:
-            LHU(inst_word);
+            LHU(self_ inst_word);
             break;
         case 050:
-            SB(inst_word);
+            SB(self_ inst_word);
             break;
         case 051:
-            SH(inst_word);
+            SH(self_ inst_word);
             break;
         case 053:
-            SW(inst_word);
+            SW(self_ inst_word);
             break;
         case 062: /* LWC2 */
             MWC2_load(inst_word);
@@ -2126,6 +2207,10 @@ EX:
 #else
         continue;
 set_branch_delay:
+#ifdef RT_TRACE
+        if (counted && aot.there[0])
+            check.ran[FIT_IMEM(PC) / 4]++;
+#endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
         PC = FIT_IMEM(temp_PC);
         goto EX;
@@ -2135,3 +2220,23 @@ RSP_halted_CPU_exit_point:
     GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(PC);
     return;
 }
+
+#ifdef RT_TRACE
+static NOINLINE void run_counted(void) { run(0, 1); }
+static NOINLINE void run_compiled(void) { run(1, 0); }
+#endif
+
+NOINLINE void run_task(void)
+{
+#ifdef RT_TRACE
+    if (check.on && aot.count != 0 && *(pu32)(DMEM + 0xFC0) == M_AUDTASK) {
+        run_checked();
+        return;
+    }
+#endif
+    if (aot.count != 0)
+        run(1, 0);
+    else
+        run(0, 0);
+}
+#endif

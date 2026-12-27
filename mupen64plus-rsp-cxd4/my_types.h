@@ -393,7 +393,11 @@ typedef void(*p_func)(void);
 #define NOINLINE    __declspec(noinline)
 #define ALIGNED     _declspec(align(16))
 #elif defined(__GNUC__)
+#ifdef RSP_AOT /* state.h: every body has to be inlined, or the registers live in memory */
+#define INLINE      inline __attribute__((always_inline))
+#else
 #define INLINE      inline
+#endif
 #define NOINLINE    __attribute__((noinline))
 #define ALIGNED     __attribute__((aligned(16)))
 #else
