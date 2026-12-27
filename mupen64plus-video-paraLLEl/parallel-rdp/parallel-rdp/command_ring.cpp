@@ -20,6 +20,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <algorithm>
 #include <chrono>
 #include "command_ring.hpp"
 #include "rdp_device.hpp"
@@ -71,6 +72,9 @@ void CommandRing::init(
 	ring.resize(count);
 	write_count = 0;
 	read_count = 0;
+	completed_count = 0;
+	queued_count = 0;
+	seen_read_count = 0;
 #ifdef PARALLEL_RDP_SHADER_DIR
 	global_handles = std::move(global_handles_);
 #endif
@@ -82,6 +86,7 @@ void CommandRing::teardown_thread()
 	if (thr.joinable())
 	{
 		enqueue_command(0, nullptr);
+		submit();
 		thr.join();
 	}
 }
@@ -93,6 +98,7 @@ CommandRing::~CommandRing()
 
 void CommandRing::drain()
 {
+	submit();
 	std::unique_lock<std::mutex> holder{lock};
 	cond.wait(holder, [this]() {
 		return write_count == completed_count;
@@ -101,18 +107,47 @@ void CommandRing::drain()
 
 void CommandRing::enqueue_command(unsigned num_words, const uint32_t *words)
 {
-	std::unique_lock<std::mutex> holder{lock};
-	cond.wait(holder, [this, num_words]() {
-		return write_count + num_words + 1 <= read_count + ring.size();
-	});
+	if (queued_count + num_words + 1 > seen_read_count + ring.size())
+		make_room(num_words + 1);
 
 	size_t mask = ring.size() - 1;
-	ring[write_count++ & mask] = num_words;
+	ring[queued_count++ & mask] = num_words;
 	for (unsigned i = 0; i < num_words; i++)
-		ring[write_count++ & mask] = words[i];
+		ring[queued_count++ & mask] = words[i];
+}
 
+void CommandRing::submit()
+{
+	// only this thread writes write_count
+	if (write_count == queued_count)
+		return;
+
+	std::lock_guard<std::mutex> holder{lock};
+	hand_over();
+	seen_read_count = read_count;
+}
+
+void CommandRing::hand_over()
+{
+	write_count = queued_count;
 	handed++;
 	cond.notify_one();
+}
+
+void CommandRing::make_room(unsigned num_words)
+{
+	std::unique_lock<std::mutex> holder{lock};
+	auto fits = [this, num_words]() {
+		return queued_count + num_words <= read_count + ring.size();
+	};
+	if (!fits())
+	{
+		// what is in the ring has to be the thread's to take, or no room ever comes
+		if (write_count != queued_count)
+			hand_over();
+		cond.wait(holder, fits);
+	}
+	seen_read_count = read_count;
 }
 
 void CommandRing::thread_loop()
@@ -126,8 +161,8 @@ void CommandRing::thread_loop()
 	global_handles.reset();
 #endif
 
-	std::vector<uint32_t> tmp_buffer;
-	tmp_buffer.reserve(64);
+	std::vector<uint32_t> taken;
+	taken.reserve(ring.size());
 	size_t mask = ring.size() - 1;
 	bool working = false;
 	uint64_t began_wall = 0, began_cpu = 0;
@@ -151,31 +186,40 @@ void CommandRing::thread_loop()
 					began_cpu = cpu_ns();
 					working = true;
 				}
-				uint32_t num_words = ring[read_count++ & mask];
-				tmp_buffer.resize(num_words);
-				for (uint32_t i = 0; i < num_words; i++)
-					tmp_buffer[i] = ring[read_count++ & mask];
+				// all there is, in one or two stretches, which gives its room back at once
+				size_t begin = read_count & mask;
+				size_t count = write_count - read_count;
+				size_t first = std::min(count, ring.size() - begin);
+				taken.assign(ring.begin() + begin, ring.begin() + begin + first);
+				taken.insert(taken.end(), ring.begin(), ring.begin() + (count - first));
+				read_count = write_count;
+				cond.notify_one();
 			}
 			else
 			{
 				// If we don't receive commands at a steady pace,
 				// notify rendering thread that we should probably kick some work.
-				tmp_buffer.resize(1);
-				tmp_buffer[0] = uint32_t(Op::MetaIdle) << 24;
 				is_idle = true;
 			}
 		}
 
-		if (tmp_buffer.empty())
-			break;
-
-		processor->enqueue_command_direct(tmp_buffer.size(), tmp_buffer.data());
-		if (!is_idle)
+		if (is_idle)
 		{
-			std::lock_guard<std::mutex> holder{lock};
-			completed_count = read_count;
-			cond.notify_one();
+			const uint32_t idle = uint32_t(Op::MetaIdle) << 24;
+			processor->enqueue_command_direct(1, &idle);
+			continue;
 		}
+
+		for (size_t i = 0; i < taken.size(); i += taken[i] + 1)
+		{
+			if (taken[i] == 0)
+				return;
+			processor->enqueue_command_direct(taken[i], &taken[i + 1]);
+		}
+
+		std::lock_guard<std::mutex> holder{lock};
+		completed_count = read_count;
+		cond.notify_one();
 	}
 }
 }

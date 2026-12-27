@@ -45,7 +45,10 @@ public:
 	~CommandRing();
 	void drain();
 
+	// Puts a command in the ring, for one thread alone to call. The ring's thread sees it at the next submit(), or
+	// sooner where the ring is full, so a stretch of commands costs one lock and one wake-up.
 	void enqueue_command(unsigned num_words, const uint32_t *words);
+	void submit();
 
 	// retro-trainer PLAN RT-150, over every ring since the last reset: the thread's work in nanoseconds, by the
 	// wall's clock and its CPU's (0 off Apple), each stretch from finding commands to finding none; and how many
@@ -64,10 +67,16 @@ private:
 	std::condition_variable cond;
 
 	std::vector<uint32_t> ring;
+	// under the lock: what the thread may read, has copied out, and has run
 	uint64_t write_count = 0;
 	uint64_t read_count = 0;
 	uint64_t completed_count = 0;
+	// the enqueuing thread's: what it has written, and read_count as it last saw it
+	uint64_t queued_count = 0;
+	uint64_t seen_read_count = 0;
 
+	void make_room(unsigned num_words);
+	void hand_over(); // under the lock
 	void thread_loop();
 	void teardown_thread();
 #ifdef PARALLEL_RDP_SHADER_DIR

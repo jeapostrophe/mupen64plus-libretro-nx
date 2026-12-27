@@ -136,7 +136,9 @@ public:
 	void begin_frame_context();
 
 	// Queues up state and drawing commands.
+	// A stretch of commands is enqueued one by one and then submitted: the command thread may see none of it before.
 	void enqueue_command(unsigned num_words, const uint32_t *words);
+	void submit_commands();
 	void enqueue_command_direct(unsigned num_words, const uint32_t *words);
 
 	void set_quirks(const Quirks &quirks);
@@ -222,6 +224,7 @@ private:
 	void clear_buffer(Vulkan::Buffer &buffer, uint32_t value);
 	void init_renderer();
 	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+	void enqueue_meta(unsigned num_words, const uint32_t *words);
 
 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
 

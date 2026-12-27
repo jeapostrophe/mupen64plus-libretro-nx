@@ -110,6 +110,16 @@ void process_commands()
 	} serial;
 #endif
 
+	// The kick's commands go to the command thread together, at whichever way out
+	struct Submit
+	{
+		~Submit()
+		{
+			if (frontend)
+				frontend->submit_commands();
+		}
+	} submit;
+
 	while (cmd_cur - cmd_ptr < 0)
 	{
 		uint32_t w1 = cmd_data[2 * cmd_cur];

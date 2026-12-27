@@ -154,7 +154,7 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 #ifdef PARALLEL_RDP_SHADER_DIR
 				Granite::Global::create_thread_context(),
 #endif
-				this, 4 * 1024);
+				this, 64 * 1024); // more than Sin & Punishment's graphics tasks send, 38,000 words on average
 	}
 
 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
@@ -871,6 +871,18 @@ void CommandProcessor::enqueue_command_inner(unsigned num_words, const uint32_t 
 		ring.enqueue_command(num_words, words);
 }
 
+void CommandProcessor::submit_commands()
+{
+	if (!single_threaded_processing)
+		ring.submit();
+}
+
+void CommandProcessor::enqueue_meta(unsigned num_words, const uint32_t *words)
+{
+	enqueue_command_inner(num_words, words);
+	submit_commands();
+}
+
 void CommandProcessor::enqueue_command(unsigned num_words, const uint32_t *words)
 {
 	if (dump_writer && !dump_in_command_list)
@@ -964,7 +976,7 @@ void CommandProcessor::set_quirks(const Quirks &quirks_)
 		uint32_t(Op::MetaSetQuirks) << 24u,
 		quirks_.u.words[0],
 	};
-	enqueue_command_inner(2, words);
+	enqueue_meta(2, words);
 }
 
 void CommandProcessor::set_vi_register(VIRegister reg, uint32_t value)
@@ -1047,7 +1059,7 @@ void CommandProcessor::flush()
 	const uint32_t words[1] = {
 		uint32_t(Op::MetaFlush) << 24,
 	};
-	enqueue_command_inner(1, words);
+	enqueue_meta(1, words);
 }
 
 uint64_t CommandProcessor::signal_timeline()
@@ -1059,7 +1071,7 @@ uint64_t CommandProcessor::signal_timeline()
 		uint32_t(timeline_value),
 		uint32_t(timeline_value >> 32),
 	};
-	enqueue_command_inner(3, words);
+	enqueue_meta(3, words);
 
 	return timeline_value;
 }
