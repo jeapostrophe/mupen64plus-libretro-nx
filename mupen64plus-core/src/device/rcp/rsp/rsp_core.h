@@ -145,6 +145,27 @@ enum { RSP_TIME_GRAPHICS, RSP_TIME_AUDIO, RSP_TIME_OTHER, RSP_TIMES = 6 };
 int rsp_task_times(uint64_t out[RSP_TIMES]);
 void rsp_task_times_reset(void);
 
+/* Where that time goes, over the same tasks, in nanoseconds: a task's own instructions are its CPU time less its DMAs
+ * and its kicks. A kick is the RSP handing the RDP a stretch of commands (a write of DPC_END). The last four are the
+ * video plugin's (parallel.h, parallel_times), 0 under any other. */
+enum
+{
+    RSP_SPLIT_WALL,                       /* by kind, by the clock on the wall */
+    RSP_SPLIT_DMA = RSP_SPLIT_WALL + 3,   /* by kind, wall (a DMA never waits); CXD4 alone counts its DMAs */
+    RSP_SPLIT_KICKS = RSP_SPLIT_DMA + 3,  /* how many */
+    RSP_SPLIT_KICK_CPU,
+    RSP_SPLIT_KICK_WALL,                  /* the wait for the GPU that ends a frame left out */
+    RSP_SPLIT_VIDEO,
+    RSP_SPLIT = RSP_SPLIT_VIDEO + 4
+};
+int rsp_task_split(uint64_t out[RSP_SPLIT_VIDEO]);
+
+/* The RSP plugin's ProcessRdpList: the video plugin's, timed */
+void rsp_kick(void);
+/* Around each of CXD4's DMAs: what the first answers goes to the second */
+uint64_t rsp_dma_begins(void);
+void rsp_dma_ends(uint64_t began);
+
 void rsp_interrupt_event(void* opaque);
 void rsp_end_of_dma_event(void* opaque);
 

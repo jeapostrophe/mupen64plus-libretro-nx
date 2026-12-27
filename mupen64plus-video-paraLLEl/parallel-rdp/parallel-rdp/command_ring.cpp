@@ -25,9 +25,40 @@
 #include "rdp_device.hpp"
 #include "thread_id.hpp"
 #include <assert.h>
+#include <atomic>
+#ifdef __APPLE__
+#include <time.h>
+#endif
 
 namespace RDP
 {
+static std::atomic<uint64_t> work_wall, work_cpu, handed;
+
+CommandRing::Times CommandRing::times()
+{
+	return { work_wall, work_cpu, handed };
+}
+
+void CommandRing::reset_times()
+{
+	work_wall = work_cpu = handed = 0;
+}
+
+static uint64_t wall_ns()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static uint64_t cpu_ns()
+{
+#ifdef __APPLE__
+	return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+#else
+	return 0;
+#endif
+}
+
 void CommandRing::init(
 #ifdef PARALLEL_RDP_SHADER_DIR
 		Granite::Global::GlobalManagersHandle global_handles_,
@@ -80,6 +111,7 @@ void CommandRing::enqueue_command(unsigned num_words, const uint32_t *words)
 	for (unsigned i = 0; i < num_words; i++)
 		ring[write_count++ & mask] = words[i];
 
+	handed++;
 	cond.notify_one();
 }
 
@@ -97,14 +129,28 @@ void CommandRing::thread_loop()
 	std::vector<uint32_t> tmp_buffer;
 	tmp_buffer.reserve(64);
 	size_t mask = ring.size() - 1;
+	bool working = false;
+	uint64_t began_wall = 0, began_cpu = 0;
 
 	for (;;)
 	{
 		bool is_idle = false;
 		{
 			std::unique_lock<std::mutex> holder{lock};
+			if (working && write_count == read_count)
+			{
+				work_wall += wall_ns() - began_wall;
+				work_cpu += cpu_ns() - began_cpu;
+				working = false;
+			}
 			if (cond.wait_for(holder, std::chrono::microseconds(500), [this]() { return write_count > read_count; }))
 			{
+				if (!working)
+				{
+					began_wall = wall_ns();
+					began_cpu = cpu_ns();
+					working = true;
+				}
 				uint32_t num_words = ring[read_count++ & mask];
 				tmp_buffer.resize(num_words);
 				for (uint32_t i = 0; i < num_words; i++)

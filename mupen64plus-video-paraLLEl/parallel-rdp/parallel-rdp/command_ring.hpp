@@ -47,6 +47,16 @@ public:
 
 	void enqueue_command(unsigned num_words, const uint32_t *words);
 
+	// retro-trainer PLAN RT-150, over every ring since the last reset: the thread's work in nanoseconds, by the
+	// wall's clock and its CPU's (0 off Apple), each stretch from finding commands to finding none; and how many
+	// times commands were handed to it
+	struct Times
+	{
+		uint64_t wall, cpu, handed;
+	};
+	static Times times();
+	static void reset_times();
+
 private:
 	CommandProcessor *processor = nullptr;
 	std::thread thr;

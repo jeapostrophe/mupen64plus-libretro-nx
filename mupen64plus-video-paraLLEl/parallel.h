@@ -33,6 +33,13 @@ void parallel_set_native_tex_rect(bool enable);
 
 void parallel_set_overscan_crop(unsigned pixels);
 
+/* retro-trainer PLAN RT-150, since the last reset, in nanoseconds: the emulation thread's waits for the GPU at a frame's
+ * end (synchronous RDP); the command thread's work, by the wall's clock and its CPU's (0 off Apple); and how many times
+ * the emulation thread handed it commands, a lock and a wake-up each. */
+void parallel_times(uint64_t out[4]);
+void parallel_times_reset(void);
+uint64_t parallel_gpu_wait(void);
+
 void parallel_profile_video_refresh_begin(void);
 void parallel_profile_video_refresh_end(void);
 

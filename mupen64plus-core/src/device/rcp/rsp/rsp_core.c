@@ -328,6 +328,14 @@ void write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t ma
 /* retro-trainer PLAN RT-150: the CPU time this thread spent in the RSP plugin, a task at a time. On Apple alone:
  * elsewhere nothing is timed. */
 static uint64_t rsp_times[RSP_TIMES];
+static uint64_t rsp_wall[3];
+
+/* A task has hundreds of kicks and DMAs, and a read of the CPU clock costs as much as a small one (180 ns on an M4), so
+ * one in SAMPLE is timed and stands for the rest. It is prime, so it settles on no beat of the program's. */
+enum { SAMPLE = 17 };
+struct sampled { uint64_t count, timed, wall, cpu; };
+static struct sampled rsp_kicks, rsp_dmas[3];
+static int rsp_kind;
 
 int rsp_task_times(uint64_t out[RSP_TIMES])
 {
@@ -343,15 +351,91 @@ int rsp_task_times(uint64_t out[RSP_TIMES])
 void rsp_task_times_reset(void)
 {
     memset(rsp_times, 0, sizeof(rsp_times));
+    memset(rsp_wall, 0, sizeof(rsp_wall));
+    memset(&rsp_kicks, 0, sizeof(rsp_kicks));
+    memset(rsp_dmas, 0, sizeof(rsp_dmas));
+}
+
+#ifdef __APPLE__
+static uint64_t wall_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static uint64_t cpu_ns(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
+
+/* All of them, from the ones timed */
+static uint64_t scaled(uint64_t ns, const struct sampled* s)
+{
+    return s->timed ? (uint64_t)((double)ns * s->count / s->timed) : 0;
+}
+#endif
+
+int rsp_task_split(uint64_t out[RSP_SPLIT_VIDEO])
+{
+#ifdef __APPLE__
+    int kind;
+    for (kind = 0; kind < 3; ++kind) {
+        out[RSP_SPLIT_WALL + kind] = rsp_wall[kind];
+        out[RSP_SPLIT_DMA + kind] = scaled(rsp_dmas[kind].wall, &rsp_dmas[kind]);
+    }
+    out[RSP_SPLIT_KICKS] = rsp_kicks.count;
+    out[RSP_SPLIT_KICK_CPU] = scaled(rsp_kicks.cpu, &rsp_kicks);
+    out[RSP_SPLIT_KICK_WALL] = scaled(rsp_kicks.wall, &rsp_kicks);
+    return 1;
+#else
+    (void)out;
+    return 0;
+#endif
+}
+
+#if defined(__APPLE__) && defined(HAVE_PARALLEL_RDP)
+extern uint64_t parallel_gpu_wait(void);  /* parallel.h, whose Vulkan headers have no place here */
+#else
+static uint64_t parallel_gpu_wait(void) { return 0; }
+#endif
+
+void rsp_kick(void)
+{
+#ifdef __APPLE__
+    if (rsp_kicks.count++ % SAMPLE == 0) {
+        uint64_t waited = parallel_gpu_wait(), wall = wall_ns(), cpu = cpu_ns();
+        gfx.processRDPList();
+        rsp_kicks.cpu += cpu_ns() - cpu;
+        rsp_kicks.wall += wall_ns() - wall - (parallel_gpu_wait() - waited);
+        rsp_kicks.timed++;
+        return;
+    }
+#endif
+    gfx.processRDPList();
+}
+
+uint64_t rsp_dma_begins(void)
+{
+#ifdef __APPLE__
+    if (rsp_dmas[rsp_kind].count++ % SAMPLE == 0)
+        return wall_ns();
+#endif
+    return 0;
+}
+
+void rsp_dma_ends(uint64_t began)
+{
+#ifdef __APPLE__
+    if (began) {
+        rsp_dmas[rsp_kind].wall += wall_ns() - began;
+        rsp_dmas[rsp_kind].timed++;
+    }
+#else
+    (void)began;
+#endif
 }
 
 /* The plugin may come back before the task's end, to be called again for the rest: the task counts when it ends */
 static void run_rsp_task(struct rsp_core* sp, int kind)
 {
 #ifdef __APPLE__
-    uint64_t began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t wall = wall_ns(), cpu = cpu_ns();
+    rsp_kind = kind;
     rsp.doRspCycles(0xffffffff);
-    rsp_times[2 * kind] += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began;
+    rsp_times[2 * kind] += cpu_ns() - cpu;
+    rsp_wall[kind] += wall_ns() - wall;
     rsp_times[2 * kind + 1] += (sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) != 0;
 #else
     (void)sp; (void)kind;

@@ -4,6 +4,7 @@
 #include "parallel.h"
 #include "z64.h"
 #include <assert.h>
+#include <chrono>
 
 using namespace Vulkan;
 using namespace std;
@@ -19,6 +20,8 @@ static int cmd_cur;
 static int cmd_ptr;
 static uint32_t cmd_data[0x00040000 >> 2];
 static uint64_t pending_timeline_value, timeline_value;
+
+static uint64_t gpu_wait;
 
 static unique_ptr<Util::TimelineTraceFile> timeline_trace_file;
 static unique_ptr<CommandProcessor> frontend;
@@ -126,7 +129,11 @@ void process_commands()
 		{
 			// For synchronous RDP:
 			if (synchronous && frontend)
+			{
+				auto began = chrono::steady_clock::now();
 				frontend->wait_for_timeline(frontend->signal_timeline());
+				gpu_wait += chrono::duration_cast<chrono::nanoseconds>(chrono::steady_clock::now() - began).count();
+			}
 			*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
 			gfx_info.CheckInterrupts();
 		}
@@ -544,3 +551,22 @@ const VkApplicationInfo *parallel_get_application_info(void)
 	return &parallel_app_info;
 }
 
+uint64_t parallel_gpu_wait(void)
+{
+	return ::RDP::gpu_wait;
+}
+
+void parallel_times(uint64_t out[4])
+{
+	const auto ring = ::RDP::CommandRing::times();
+	out[0] = ::RDP::gpu_wait;
+	out[1] = ring.wall;
+	out[2] = ring.cpu;
+	out[3] = ring.handed;
+}
+
+void parallel_times_reset(void)
+{
+	::RDP::gpu_wait = 0;
+	::RDP::CommandRing::reset_times();
+}

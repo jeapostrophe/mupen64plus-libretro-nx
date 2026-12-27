@@ -1981,6 +1981,9 @@ bool retro_load_game(const struct retro_game_info *game)
     glsm_ctx_params_t params = {0};
     format_saved_memory();
     rsp_task_times_reset();
+#ifdef HAVE_PARALLEL_RDP
+    parallel_times_reset();
+#endif
 
     update_variables(true);
 
@@ -2409,4 +2412,18 @@ RETRO_API int rt_aot_counts(uint64_t out[3])
 RETRO_API int rt_rsp_times(uint64_t out[6])
 {
    return rsp_task_times(out);
+}
+
+/* Where that time went (rsp_core.h, RSP_SPLIT_*), for the same line (retro-trainer's RSP_SPLIT_SYMBOL). 0 where the
+   core does not time it. Not part of the libretro API. */
+RETRO_API int rt_rsp_split(uint64_t out[RSP_SPLIT])
+{
+   if (!rsp_task_split(out))
+      return 0;
+#ifdef HAVE_PARALLEL_RDP
+   parallel_times(out + RSP_SPLIT_VIDEO);
+#else
+   memset(out + RSP_SPLIT_VIDEO, 0, (RSP_SPLIT - RSP_SPLIT_VIDEO) * sizeof(*out));
+#endif
+   return 1;
 }

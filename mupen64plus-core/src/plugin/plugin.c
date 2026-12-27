@@ -350,7 +350,7 @@ static m64p_error plugin_start_rsp(void)
     rsp_info.CheckInterrupts = EmptyFunc;
     rsp_info.ProcessDlistList = gfx.processDList;
     rsp_info.ProcessAlistList = audio.processAList;
-    rsp_info.ProcessRdpList = gfx.processRDPList;
+    rsp_info.ProcessRdpList = rsp_kick;
     rsp_info.ShowCFB = gfx.showCFB;
 
     /* call the RSP plugin  */

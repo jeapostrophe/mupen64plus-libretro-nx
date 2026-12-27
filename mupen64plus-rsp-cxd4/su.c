@@ -13,6 +13,7 @@
 * If not, see <http://creativecommons.org/publicdomain/zero/1.0/>.             *
 \******************************************************************************/
 
+#include <stdint.h>
 #include "su.h"
 
 /*
@@ -84,16 +85,23 @@ static void MT_DMA_DRAM(unsigned int rt)
     *CR[0x1] = SR[rt] & 0xFFFFFFF8ul; /* & 0x00FFFFF8 */
     return; /* Let the reserved bits get sent, but the pointer is 24-bit. */
 }
+/* retro-trainer PLAN RT-150: what a DMA costs (mupen64plus-core's rsp_core.h) */
+extern uint64_t rsp_dma_begins(void);
+extern void rsp_dma_ends(uint64_t began);
 static void MT_DMA_READ_LENGTH(unsigned int rt)
 {
+    uint64_t began = rsp_dma_begins();
     *CR[0x2] = SR[rt] | 07;
     SP_DMA_READ();
+    rsp_dma_ends(began);
     return;
 }
 static void MT_DMA_WRITE_LENGTH(unsigned int rt)
 {
+    uint64_t began = rsp_dma_begins();
     *CR[0x3] = SR[rt] | 07;
     SP_DMA_WRITE();
+    rsp_dma_ends(began);
     return;
 }
 static void MT_SP_STATUS(unsigned int rt)
