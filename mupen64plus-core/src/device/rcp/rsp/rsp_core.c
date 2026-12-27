@@ -21,6 +21,8 @@
 
 #include "rsp_core.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
 #include <time.h>
@@ -406,6 +408,49 @@ void rsp_kick(void)
     gfx.processRDPList();
 }
 
+#ifdef RT_TRACE
+/* M64P_RSP_IMEM=<file>: each different content of IMEM, 4 KB each in the order met, seen at a task's start and after
+ * each of CXD4's DMAs into it: which programs a game runs (retro-trainer's cores/aot/mupen64plus_next/rsp-imem.py) */
+static void note_imem(const struct rsp_core* sp)
+{
+    enum { MOST = 4096 };
+    static uint64_t seen[MOST];
+    static int count, off;
+    static FILE* to;
+    const unsigned char* imem = (const unsigned char*)sp->mem + 0x1000;
+    uint64_t h = 0xcbf29ce484222325ull, w;
+    int i;
+
+    if (off)
+        return;
+    if (!to) {
+        const char* path = getenv("M64P_RSP_IMEM");
+        if (!path || !(to = fopen(path, "wb"))) {
+            off = 1;
+            return;
+        }
+    }
+    for (i = 0; i < 0x1000; i += 8) {
+        memcpy(&w, imem + i, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+        h ^= h >> 32;
+    }
+    for (i = 0; i < count; ++i)
+        if (seen[i] == h)
+            return;
+    if (count == MOST) {
+        DebugMessage(M64MSG_ERROR, "M64P_RSP_IMEM: over %d contents, the rest are not kept", MOST);
+        off = 1;
+        return;
+    }
+    seen[count++] = h;
+    fwrite(imem, 1, 0x1000, to);
+    fflush(to);
+}
+#else
+#define note_imem(sp) ((void)(sp))
+#endif
+
 uint64_t rsp_dma_begins(void)
 {
 #ifdef __APPLE__
@@ -425,11 +470,14 @@ void rsp_dma_ends(uint64_t began)
 #else
     (void)began;
 #endif
+    if (g_dev.sp.regs[SP_MEM_ADDR_REG] & 0x1000)
+        note_imem(&g_dev.sp);
 }
 
 /* The plugin may come back before the task's end, to be called again for the rest: the task counts when it ends */
 static void run_rsp_task(struct rsp_core* sp, int kind)
 {
+    note_imem(sp);
 #ifdef __APPLE__
     uint64_t wall = wall_ns(), cpu = cpu_ns();
     rsp_kind = kind;
