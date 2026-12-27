@@ -59,6 +59,8 @@ public:
 	};
 	static Times times();
 	static void reset_times();
+	// the clock they are by: on Apple rsp_core.c's, which stops while the device sleeps
+	static uint64_t wall_ns();
 
 private:
 	CommandProcessor *processor = nullptr;

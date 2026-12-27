@@ -154,7 +154,7 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 #ifdef PARALLEL_RDP_SHADER_DIR
 				Granite::Global::create_thread_context(),
 #endif
-				this, 64 * 1024); // more than Sin & Punishment's graphics tasks send, 38,000 words on average
+				this, 64 * 1024); // a graphics task of Sin & Punishment sends some 42,000, their lengths counted
 	}
 
 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))

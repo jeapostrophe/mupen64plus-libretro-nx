@@ -397,10 +397,10 @@ void rsp_kick(void)
 {
 #ifdef __APPLE__
     if (rsp_kicks.count++ % SAMPLE == 0) {
-        uint64_t waited = parallel_gpu_wait(), wall = wall_ns(), cpu = cpu_ns();
+        uint64_t waited = parallel_gpu_wait(), before = cpu_ns(), cpu = cpu_ns(), wall = wall_ns();
         gfx.processRDPList();
-        rsp_kicks.cpu += cpu_ns() - cpu;
         rsp_kicks.wall += wall_ns() - wall - (parallel_gpu_wait() - waited);
+        rsp_kicks.cpu += cpu_ns() - cpu - (cpu - before);  /* without the read's own cost */
         rsp_kicks.timed++;
         return;
     }

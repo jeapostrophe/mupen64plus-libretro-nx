@@ -1,6 +1,6 @@
 #!/bin/sh
 # vu_compare.sh [TRIALS]: CXD4's plain C vector unit against its NEON one, instruction by instruction, on an arm64 Mac:
-# seconds for 100,000 trials an instruction. The flags are the Makefile's for each.
+# seconds for 100,000 trials an instruction. The NEON side has the iOS build's optimization.
 set -eu
 cd "$(dirname "$0")"
 out=$(mktemp -d)

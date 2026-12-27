@@ -4,7 +4,6 @@
 #include "parallel.h"
 #include "z64.h"
 #include <assert.h>
-#include <chrono>
 
 using namespace Vulkan;
 using namespace std;
@@ -140,9 +139,9 @@ void process_commands()
 			// For synchronous RDP:
 			if (synchronous && frontend)
 			{
-				auto began = chrono::steady_clock::now();
+				const uint64_t began = CommandRing::wall_ns();
 				frontend->wait_for_timeline(frontend->signal_timeline());
-				gpu_wait += chrono::duration_cast<chrono::nanoseconds>(chrono::steady_clock::now() - began).count();
+				gpu_wait += CommandRing::wall_ns() - began;
 			}
 			*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
 			gfx_info.CheckInterrupts();

@@ -739,6 +739,9 @@ $(AWK_DEST_DIR)/asm_defines_nasm.h: $(ASM_DEFINES_OBJ)
 # names, so an edit to one of them rebuilds it (retro-trainer HH-33)
 $(CORE_DIR)/src/device/r4300/new_dynarec/new_dynarec.o: $(wildcard $(CORE_DIR)/src/device/r4300/new_dynarec/*/*.c $(CORE_DIR)/src/device/r4300/new_dynarec/*/*.h)
 
+# rsp.c #includes the whole of CXD4, which no dependency file names, so an edit to any of it rebuilds it
+$(CXD4DIR)/rsp.o: $(wildcard $(CXD4DIR)/*.c $(CXD4DIR)/*.h $(CXD4DIR)/vu/*.c $(CXD4DIR)/vu/*.h $(CXD4DIR)/sse2neon/*.h)
+
 # CXD4's vector unit in NEON, as the iOS build has it, so what the Mac tests is what the phone runs; RSP_NEON=0 gives
 # the plain C loops (retro-trainer RT-150)
 RSP_NEON ?= 1

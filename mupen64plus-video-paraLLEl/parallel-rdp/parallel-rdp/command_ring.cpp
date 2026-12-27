@@ -45,10 +45,14 @@ void CommandRing::reset_times()
 	work_wall = work_cpu = handed = 0;
 }
 
-static uint64_t wall_ns()
+uint64_t CommandRing::wall_ns()
 {
+#ifdef __APPLE__
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
 	return std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 
 static uint64_t cpu_ns()
