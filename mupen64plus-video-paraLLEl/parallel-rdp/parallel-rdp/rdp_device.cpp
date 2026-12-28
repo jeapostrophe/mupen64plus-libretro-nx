@@ -164,6 +164,28 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 CommandProcessor::~CommandProcessor()
 {
 	idle();
+	set_frame_group(nullptr); // a thread must not end in a workgroup
+}
+
+int CommandProcessor::set_frame_group(void *group)
+{
+	int refused = ring.set_frame_group(group);
+	if (!refused)
+	{
+		FrameGroupErrand asked(group);
+		CoherencyOperation op;
+		op.errand = &asked;
+		timeline_worker.push(std::move(op));
+		timeline_worker.wait([&asked]() { return asked.done; });
+		refused = asked.refused;
+	}
+	if (refused)
+	{
+		if (group)
+			set_frame_group(nullptr);
+		return -refused;
+	}
+	return group ? 1 + ring.has_thread() : 0;
 }
 
 void CommandProcessor::begin_frame_context()
@@ -1197,11 +1219,13 @@ void CommandProcessor::FenceExecutor::notify_work_locked(const CoherencyOperatio
 {
 	if (work.timeline_value)
 		*value = work.timeline_value;
+	if (work.errand)
+		work.errand->done = true;
 }
 
 bool CommandProcessor::FenceExecutor::is_sentinel(const CoherencyOperation &work) const
 {
-	return !work.fence && !work.timeline_value;
+	return !work.fence && !work.timeline_value && !work.errand;
 }
 
 static void masked_memcpy(uint8_t * __restrict dst,
@@ -1242,6 +1266,9 @@ static void masked_memcpy(uint8_t * __restrict dst,
 
 void CommandProcessor::FenceExecutor::perform_work(CoherencyOperation &work)
 {
+	if (work.errand)
+		work.errand->refused = frame_group.change(work.errand->group);
+
 	if (work.fence)
 		work.fence->wait();
 

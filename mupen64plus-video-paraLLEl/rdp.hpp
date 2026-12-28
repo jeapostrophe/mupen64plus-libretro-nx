@@ -19,6 +19,7 @@ void deinit();
 void begin_frame();
 
 void process_commands();
+int set_frame_group(void *group); // frame_group.hpp
 extern const struct retro_hw_render_interface_vulkan *vulkan;
 
 extern unsigned width;

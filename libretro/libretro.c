@@ -2066,6 +2066,10 @@ bool retro_load_game(const struct retro_game_info *game)
 
 void retro_unload_game(void)
 {
+#if defined(__APPLE__) && defined(HAVE_PARALLEL_RDP)
+    parallel_frame_group(NULL); /* the next game is told afresh, or not at all */
+#endif
+
     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer)
     {
        environ_clear_thread_waits_cb(1, NULL);
@@ -2443,3 +2447,11 @@ RETRO_API int rt_rsp_split(uint64_t out[RSP_SPLIT])
 #endif
    return 1;
 }
+
+#if defined(__APPLE__) && defined(HAVE_PARALLEL_RDP)
+/* retro-trainer's frame group (parallel-rdp/frame_group.hpp). Not part of the libretro API. */
+RETRO_API int rt_frame_group(void *group)
+{
+   return parallel_frame_group(group);
+}
+#endif

@@ -109,6 +109,19 @@ void CommandRing::drain()
 	});
 }
 
+int CommandRing::set_frame_group(void *group)
+{
+	if (!has_thread())
+		return 0;
+	drain();
+	FrameGroupErrand asked(group);
+	std::unique_lock<std::mutex> holder{lock};
+	errand = &asked;
+	cond.notify_one();
+	cond.wait(holder, [&asked]() { return asked.done; });
+	return asked.refused;
+}
+
 void CommandRing::enqueue_command(unsigned num_words, const uint32_t *words)
 {
 	if (queued_count + num_words + 1 > seen_read_count + ring.size())
@@ -170,6 +183,7 @@ void CommandRing::thread_loop()
 	size_t mask = ring.size() - 1;
 	bool working = false;
 	uint64_t began_wall = 0, began_cpu = 0;
+	FrameGroup frame_group;
 
 	for (;;)
 	{
@@ -182,8 +196,16 @@ void CommandRing::thread_loop()
 				work_cpu += cpu_ns() - began_cpu;
 				working = false;
 			}
-			if (cond.wait_for(holder, std::chrono::microseconds(500), [this]() { return write_count > read_count; }))
+			if (cond.wait_for(holder, std::chrono::microseconds(500), [this]() { return write_count > read_count || errand; }))
 			{
+				if (errand)
+				{
+					errand->refused = frame_group.change(errand->group);
+					errand->done = true;
+					errand = nullptr;
+					cond.notify_one();
+					continue;
+				}
 				if (!working)
 				{
 					began_wall = wall_ns();

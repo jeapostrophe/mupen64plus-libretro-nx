@@ -26,6 +26,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <vector>
+#include "frame_group.hpp"
 
 #ifdef PARALLEL_RDP_SHADER_DIR
 #include "global_managers.hpp"
@@ -50,6 +51,11 @@ public:
 	void enqueue_command(unsigned num_words, const uint32_t *words);
 	void submit();
 
+	// The ring's thread leaves the workgroup it is in and joins `group`, if any (frame_group.hpp), once what was
+	// submitted has run; it has when this returns. For the thread that enqueues. 0, or the errno of a refusal.
+	int set_frame_group(void *group);
+	bool has_thread() const { return thr.joinable(); }
+
 	// retro-trainer PLAN RT-150, over every ring since the last reset: the thread's work in nanoseconds, by the
 	// wall's clock and its CPU's (0 off Apple), each stretch from finding commands to finding none; and how many
 	// times commands were handed to it
@@ -73,6 +79,7 @@ private:
 	uint64_t write_count = 0;
 	uint64_t read_count = 0;
 	uint64_t completed_count = 0;
+	FrameGroupErrand *errand = nullptr;
 	// the enqueuing thread's: what it has written, and read_count as it last saw it
 	uint64_t queued_count = 0;
 	uint64_t seen_read_count = 0;

@@ -40,6 +40,9 @@ void parallel_times(uint64_t out[4]);
 void parallel_times_reset(void);
 uint64_t parallel_gpu_wait(void);
 
+/* retro-trainer's rt_frame_group (parallel-rdp/frame_group.hpp). */
+int parallel_frame_group(void *group);
+
 void parallel_profile_video_refresh_begin(void);
 void parallel_profile_video_refresh_end(void);
 

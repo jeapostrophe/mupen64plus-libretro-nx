@@ -194,6 +194,21 @@ void begin_frame()
 	//pending_timeline_value = timeline_value;
 }
 
+// The group the frontend last named, held for the next context's threads; none once a game is unloaded.
+static void *frame_group;
+
+int set_frame_group(void *group)
+{
+#ifdef __APPLE__
+	if (group)
+		os_retain(static_cast<os_workgroup_t>(group));
+	if (frame_group)
+		os_release(static_cast<os_workgroup_t>(frame_group));
+#endif
+	frame_group = group;
+	return frontend ? frontend->set_frame_group(group) : 0;
+}
+
 bool init()
 {
 	if (!context || !vulkan)
@@ -298,6 +313,12 @@ bool init()
 	pending_timeline_value = 0;
 	width = 0;
 	height = 0;
+	if (frame_group)
+	{
+		// the frontend asked before there were threads, or of the last context's, so the log is told here
+		int in = frontend->set_frame_group(frame_group);
+		log_cb(in < 0 ? RETRO_LOG_WARN : RETRO_LOG_INFO, "paraLLEl-RDP: a new context's threads in the frame's workgroup: %d.\n", in);
+	}
 	return true;
 }
 
@@ -558,6 +579,11 @@ static const VkApplicationInfo parallel_app_info = {
 const VkApplicationInfo *parallel_get_application_info(void)
 {
 	return &parallel_app_info;
+}
+
+int parallel_frame_group(void *group)
+{
+	return ::RDP::set_frame_group(group);
 }
 
 uint64_t parallel_gpu_wait(void)

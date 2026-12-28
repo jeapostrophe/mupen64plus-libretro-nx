@@ -75,6 +75,7 @@ struct CoherencyOperation
 	const Vulkan::Buffer *src = nullptr;
 	std::vector<CoherencyCopy> copies;
 	std::atomic_uint32_t *unlock_cookie = nullptr;
+	FrameGroupErrand *errand = nullptr;
 };
 
 // These options control various behavior when upscaling to workaround glitches which arise naturally as part of upscaling.
@@ -134,6 +135,10 @@ public:
 	void wait_for_timeline(uint64_t index);
 	void idle();
 	void begin_frame_context();
+
+	// The threads a frame waits for leave the workgroup they are in and join `group`, if any (frame_group.hpp): how
+	// many are in it, or minus the errno of a refusal.
+	int set_frame_group(void *group);
 
 	// Queues up state and drawing commands.
 	// A stretch of commands is enqueued one by one and then submitted: the command thread may see none of it before.
@@ -264,6 +269,7 @@ private:
 
 		Vulkan::Device *device;
 		uint64_t *value;
+		FrameGroup frame_group;
 		bool is_sentinel(const CoherencyOperation &work) const;
 		void perform_work(CoherencyOperation &work);
 		void notify_work_locked(const CoherencyOperation &work);
