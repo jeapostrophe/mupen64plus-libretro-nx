@@ -11,6 +11,8 @@
 
 #define RSP_AOT_MAGIC   0x50535254u /* "TRSP" */
 #define RSP_AOT_VERSION 2u
+#define RSP_AOT_PROGRAMS 16 /* the most an image may hold, and the most spans of one */
+#define RSP_AOT_SPANS   16
 
 /* The interpreter's registers, read as a program starts and written back as it stops, and its own functions, which a
  * program calls so that it imports nothing. */

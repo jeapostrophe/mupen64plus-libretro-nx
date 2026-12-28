@@ -1,9 +1,10 @@
 /******************************************************************************\
 * retro-trainer PLAN RT-150: what an RSP program compiled ahead of time is     *
 * made of. The emitter's output (retro-trainer's cores/aot/mupen64plus_next/   *
-* rsp.py) includes this and is one C function a program: each instruction is   *
-* the interpreter's own body, with a constant instruction word, over a struct  *
-* the compiler keeps in registers (state.h).                                   *
+* rsp.py) includes this and is one C function a program: each instruction is a *
+* call with a constant instruction word, of the interpreter's own body for the *
+* scalar unit and the rarer loads and stores, else of what stands here and in  *
+* aot_vu.h, over a struct the compiler keeps in registers (state.h).           *
 * License: CC0, as the rest of CXD4.                                           *
 \******************************************************************************/
 
@@ -305,10 +306,8 @@ static INLINE void state_in(SELF_ const struct rsp_host* h)
         SR[i] = h->sr[i];
         *(v16 *)VR[i] = *(v16 *)h->vr[i];
     }
-    /* as the interpreter has them: the accumulator's bits 47..32, 31..16 and 15..0, and a flag is 1 */
-    HM.val[0] = vreinterpretq_s32_s16(vzip1q_s16(vld1q_s16(h->acc[1]), vld1q_s16(h->acc[0])));
-    HM.val[1] = vreinterpretq_s32_s16(vzip2q_s16(vld1q_s16(h->acc[1]), vld1q_s16(h->acc[0])));
-    LO = vld1q_s16(h->acc[2]);
+    accumulator_in(self_ h->acc);
+    /* a flag of the interpreter's is 1 */
     cf_ne = vnegq_s16(vld1q_s16(h->ne));
     cf_co = vnegq_s16(vld1q_s16(h->co));
     cf_clip = vnegq_s16(vld1q_s16(h->clip));
@@ -327,9 +326,7 @@ static INLINE void state_out(SELF_ const struct rsp_host* h)
         h->sr[i] = SR[i];
         *(v16 *)h->vr[i] = *(v16 *)VR[i];
     }
-    vst1q_s16(h->acc[0], HIGHS(HM));
-    vst1q_s16(h->acc[1], LOWS(HM));
-    vst1q_s16(h->acc[2], LO);
+    accumulator_out(self_ h->acc);
     vst1q_s16(h->ne, vnegq_s16(cf_ne));
     vst1q_s16(h->co, vnegq_s16(cf_co));
     vst1q_s16(h->clip, vnegq_s16(cf_clip));

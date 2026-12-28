@@ -216,8 +216,8 @@ static void run_checked(void)
         compiled();
         *(type == M_GFXTASK ? &check.graphics : type == M_AUDTASK ? &check.audio : &check.others) += 1;
         parts("a task");
-    } else
-        check.dropped++;
+    } else if (check.differ++ < 20) /* the game's own always end */
+        fprintf(stderr, "RSP check: a task after task %llu: the interpreter never ends it\n", tasks());
     altering = 1;
     for (i = 0; ended && i < check.trials; i++) {
         const uint64_t seed = check.seed;

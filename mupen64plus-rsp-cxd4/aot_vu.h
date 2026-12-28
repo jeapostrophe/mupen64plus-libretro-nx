@@ -9,7 +9,7 @@
  * It keeps two things in another form than the interpreter, so that they cost what NEON has an instruction for:
  * - the accumulator's bits 47..16 are 32-bit lanes (hm), to which a product is added whole; its bits 15..0 are lo;
  * - a flag is a mask, -1 where it is set.
- * Each operation is a function of the registers it names, the element of vt already spread (element), and of the
+ * Each operation is a function of the registers it names, vt already spread as its element says (spread), and of the
  * instruction word where that says more. What nothing reads of a result, the accumulator or the flags, the compiler drops.
  */
 typedef int16x8_t vec;
@@ -93,6 +93,21 @@ static INLINE vec clamp_low(SELF)
     const vec c = clamp_middle(self);
 
     return vbslq_s16(vceqq_s16(c, LOWS(HM)), LO, vmvnq_s16(vshrq_n_s16(c, 15)));
+}
+/* The interpreter's accumulator: bits 47..32, 31..16 and 15..0 */
+static INLINE void accumulator_in(SELF_ i16 (*acc)[8])
+{
+    const vec high = vld1q_s16(acc[0]), middle = vld1q_s16(acc[1]);
+
+    HM.val[0] = vreinterpretq_s32_s16(vzip1q_s16(middle, high));
+    HM.val[1] = vreinterpretq_s32_s16(vzip2q_s16(middle, high));
+    LO = vld1q_s16(acc[2]);
+}
+static INLINE void accumulator_out(SELF_ i16 (*acc)[8])
+{
+    vst1q_s16(acc[0], HIGHS(HM));
+    vst1q_s16(acc[1], LOWS(HM));
+    vst1q_s16(acc[2], LO);
 }
 #define NO_HM       (int32x4x2_t){ { vdupq_n_s32(0), vdupq_n_s32(0) } }
 

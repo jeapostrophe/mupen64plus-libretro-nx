@@ -12,17 +12,16 @@
  * A program runs only while IMEM holds its words, compared with the ROM's whenever they may have changed, so changed code
  * can't run as old code. Whatever no program covers, or a jump none knows, is interpreted until the next such place.
  */
-enum { AOT_MOST = 16, AOT_SPANS = 16 };
 struct aot_span { uint32_t at, rom, size; };
 static struct {
-    struct { const struct aot_span* spans; uint32_t count; } programs[AOT_MOST];
+    struct { const struct aot_span* spans; uint32_t count; } programs[RSP_AOT_PROGRAMS];
     uint32_t count;
     rsp_aot_run run;
     const unsigned char* rom;
     int unchecked;              /* IMEM may have changed since `there` was found */
-    int there[AOT_MOST], any;
+    int there[RSP_AOT_PROGRAMS];
     int began;                  /* a program ran in this task */
-    uint64_t tasks, interpreted; /* tasks a program ran in; and instructions interpreted in them after it began */
+    uint64_t tasks, interpreted; /* tasks a program ran in, and the instructions interpreted in all */
 } aot;
 
 static void aot_break(void) { SP_BREAK(); }
@@ -51,7 +50,7 @@ const char* rsp_aot_image(const uint32_t* meta, void* run, const void* rom, uint
         return "it has none";
     if (meta[0] != RSP_AOT_MAGIC || meta[1] != RSP_AOT_VERSION)
         return "they are of another version";
-    if (meta[2] > AOT_MOST)
+    if (meta[2] > RSP_AOT_PROGRAMS)
         return "they are too many";
     aot.count = meta[2];
     for (meta += 3, i = 0; i < aot.count; i++) {
@@ -60,8 +59,12 @@ const char* rsp_aot_image(const uint32_t* meta, void* run, const void* rom, uint
 
         aot.programs[i].spans = p;
         aot.programs[i].count = spans;
+        if (spans == 0 || spans > RSP_AOT_SPANS) {
+            aot.count = 0;
+            return "one has no spans, or too many";
+        }
         for (j = 0; j < spans; j++, p++)
-            if (spans > AOT_SPANS || p->at > 0x1000 || p->size > 0x1000 - p->at || p->rom > rom_size || p->size > rom_size - p->rom) {
+            if (p->at > 0x1000 || p->size > 0x1000 - p->at || p->rom > rom_size || p->size > rom_size - p->rom) {
                 aot.count = 0;
                 return "one lies outside IMEM or the ROM";
             }
@@ -75,7 +78,7 @@ const char* rsp_aot_image(const uint32_t* meta, void* run, const void* rom, uint
     return NULL;
 }
 
-/* Tasks a compiled program ran in, and the instructions interpreted in those once it had begun, since the image was opened */
+/* Tasks a compiled program ran in, and the instructions interpreted, in any task, since the image was opened */
 void rsp_aot_counts(uint64_t out[2])
 {
     out[0] = aot.tasks;
@@ -86,14 +89,13 @@ static void aot_look(void)
 {
     uint32_t i, j;
 
-    aot.any = 0;
     for (i = 0; i < aot.count; i++) {
         const struct aot_span* p = aot.programs[i].spans;
 
         for (j = 0; j < aot.programs[i].count; j++)
             if (memcmp(IMEM + p[j].at, aot.rom + p[j].rom, p[j].size) != 0)
                 break;
-        aot.any |= aot.there[i] = j == aot.programs[i].count;
+        aot.there[i] = j == aot.programs[i].count;
     }
     imem_written = aot.unchecked = 0;
 }

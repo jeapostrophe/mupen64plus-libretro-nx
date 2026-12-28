@@ -2417,7 +2417,7 @@ RETRO_API int rt_rsp_times(uint64_t out[6])
 #ifdef HAVE_LLE
 extern void rsp_aot_counts(uint64_t out[2]); /* mupen64plus-rsp-cxd4/aot_run.c */
 #endif
-/* How many of those tasks ran a program of the AOT image, and the instructions still interpreted in them
+/* How many of those tasks ran a program of the AOT image, and the instructions still interpreted in any
    (retro-trainer's RSP_COMPILED_SYMBOL). 0 in a core without CXD4. Not part of the libretro API. */
 RETRO_API int rt_rsp_compiled(uint64_t out[2])
 {

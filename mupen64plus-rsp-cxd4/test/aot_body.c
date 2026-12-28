@@ -30,9 +30,7 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
     memcpy(SR, s->sr, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(VR[i], s->vr[i], 16);
-    HM.val[0] = vreinterpretq_s32_s16(vzip1q_s16(vld1q_s16(s->acc[1]), vld1q_s16(s->acc[0])));
-    HM.val[1] = vreinterpretq_s32_s16(vzip2q_s16(vld1q_s16(s->acc[1]), vld1q_s16(s->acc[0])));
-    LO = vld1q_s16(s->acc[2]);
+    accumulator_in(self_ s->acc);
     cf_co = flags(s->vco); cf_ne = flags(s->vco >> 8); cf_comp = flags(s->vcc); cf_clip = flags(s->vcc >> 8); cf_vce = flags(s->vce);
     DivIn = s->div_in; DivOut = s->div_out; DPH = s->dph;
     DMEM = s->dmem;
@@ -64,7 +62,7 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
     memcpy(s->sr, SR, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(s->vr[i], VR[i], 16);
-    vst1q_s16(s->acc[0], HIGHS(HM)); vst1q_s16(s->acc[1], LOWS(HM)); vst1q_s16(s->acc[2], LO);
+    accumulator_out(self_ s->acc);
     s->vco = bits(cf_ne) << 8 | bits(cf_co); s->vcc = bits(cf_clip) << 8 | bits(cf_comp); s->vce = bits(cf_vce);
     s->div_in = DivIn; s->div_out = DivOut; s->dph = DPH;
 }

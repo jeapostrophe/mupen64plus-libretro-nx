@@ -2090,9 +2090,9 @@ static INLINE void COP2(u32 inst)
 #endif
 
 /* How run goes: all of the task; or, with an image open (run_programs), until something may let a program take over,
- * which is a DMA into IMEM, and where one is there already (LOOK) a JR too. Told apart as constants, so that a task no
- * program is for, or a game with no image, is interpreted with no test an instruction. */
-enum { ALL, UNTIL_WRITTEN, LOOK };
+ * which is a DMA into IMEM or a JR, counting what it interprets. Told apart as constants, so that a game with no image is
+ * interpreted with no test an instruction. */
+enum { ALL, LOOK };
 
 /* Interprets from SP_PC on: 1 if it came back before the task's end, for the way it was told. With `counted`,
  * aot_check.c's budget is kept. */
@@ -2108,7 +2108,7 @@ static INLINE int run(const int how, const int counted)
                 more = 1;
                 goto RSP_halted_CPU_exit_point;
             }
-            aot.interpreted += aot.began;
+            aot.interpreted++;
         }
 #ifdef RT_TRACE
         if (counted && --check.budget <= 0)
@@ -2261,7 +2261,6 @@ RSP_halted_CPU_exit_point:
 
 /* Each on its own: several of these loops in one function cost each of them some 5% */
 static NOINLINE void run_all(void) { run(ALL, 0); }
-static NOINLINE int run_until_written(void) { return run(UNTIL_WRITTEN, 0); }
 static NOINLINE int run_looking(void) { return run(LOOK, 0); }
 #ifdef RT_TRACE
 static NOINLINE void run_counted(void) { run(ALL, 1); }
@@ -2286,7 +2285,7 @@ static void run_programs(const int counted)
             more = run_looking_counted();
         else
 #endif
-        more = aot.any || aot.began ? run_looking() : run_until_written();
+            more = run_looking();
     } while (more);
 }
 
