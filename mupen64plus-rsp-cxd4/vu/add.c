@@ -16,7 +16,7 @@
 #include "add.h"
 
 #ifdef ARCH_MIN_SSE2
-static INLINE void SIGNED_CLAMP_ADD(SELF_ pi16 VD, pi16 VS, pi16 VT)
+static INLINE void SIGNED_CLAMP_ADD(pi16 VD, pi16 VS, pi16 VT)
 {
     v16 dst, src, vco;
     v16 max, min;
@@ -38,7 +38,7 @@ static INLINE void SIGNED_CLAMP_ADD(SELF_ pi16 VD, pi16 VS, pi16 VT)
     _mm_store_si128((v16 *)VD, max);
     return;
 }
-static INLINE void SIGNED_CLAMP_SUB(SELF_ pi16 VD, pi16 VS, pi16 VT)
+static INLINE void SIGNED_CLAMP_SUB(pi16 VD, pi16 VS, pi16 VT)
 {
     v16 dst, src, vco;
     v16 dif, res, xmm;
@@ -68,7 +68,7 @@ static INLINE void SIGNED_CLAMP_SUB(SELF_ pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 #else
-static INLINE void SIGNED_CLAMP_ADD(SELF_ pi16 VD, pi16 VS, pi16 VT)
+static INLINE void SIGNED_CLAMP_ADD(pi16 VD, pi16 VS, pi16 VT)
 {
     i32 sum[N];
     i16 hi[N], lo[N];
@@ -89,7 +89,7 @@ static INLINE void SIGNED_CLAMP_ADD(SELF_ pi16 VD, pi16 VS, pi16 VT)
         VD[i] ^= 0x8000 & (hi[i] | lo[i]);
     return;
 }
-static INLINE void SIGNED_CLAMP_SUB(SELF_ pi16 VD, pi16 VS, pi16 VT)
+static INLINE void SIGNED_CLAMP_SUB(pi16 VD, pi16 VS, pi16 VT)
 {
     i32 dif[N];
     i16 hi[N], lo[N];
@@ -112,13 +112,13 @@ static INLINE void SIGNED_CLAMP_SUB(SELF_ pi16 VD, pi16 VS, pi16 VT)
 }
 #endif
 
-INLINE static void clr_ci(SELF_ pi16 VD, pi16 VS, pi16 VT)
+INLINE static void clr_ci(pi16 VD, pi16 VS, pi16 VT)
 { /* clear CARRY and carry in to accumulators */
     register int i;
 
     for (i = 0; i < N; i++)
         VACC_L[i] = VS[i] + VT[i] + cf_co[i];
-    SIGNED_CLAMP_ADD(self_ VD, VS, VT);
+    SIGNED_CLAMP_ADD(VD, VS, VT);
 
  /* CTC2    $0, $vco # zeroing RSP flags VCF[0] */
     vector_wipe(cf_ne);
@@ -126,13 +126,13 @@ INLINE static void clr_ci(SELF_ pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void clr_bi(SELF_ pi16 VD, pi16 VS, pi16 VT)
+INLINE static void clr_bi(pi16 VD, pi16 VS, pi16 VT)
 { /* clear CARRY and borrow in to accumulators */
     register int i;
 
     for (i = 0; i < N; i++)
         VACC_L[i] = VS[i] - VT[i] - cf_co[i];
-    SIGNED_CLAMP_SUB(self_ VD, VS, VT);
+    SIGNED_CLAMP_SUB(VD, VS, VT);
 
  /* CTC2    $0, $vco # zeroing RSP flags VCF[0] */
     vector_wipe(cf_ne);
@@ -146,7 +146,7 @@ INLINE static void clr_bi(SELF_ pi16 VD, pi16 VS, pi16 VT)
  * +1:  VT *= +1, because VS > 0 // VT ^=  0
  *      VT ^= -1, "negate" -32768 as ~+32767 (corner case hack for N64 SP)
  */
-INLINE static void do_abs(SELF_ pi16 VD, pi16 VS, pi16 VT)
+INLINE static void do_abs(pi16 VD, pi16 VS, pi16 VT)
 {
     i16 neg[N], pos[N];
     i16 nez[N], cch[N]; /* corner case hack -- abs(-32768) == +32767 */
@@ -177,7 +177,7 @@ INLINE static void do_abs(SELF_ pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void set_co(SELF_ pi16 VD, pi16 VS, pi16 VT)
+INLINE static void set_co(pi16 VD, pi16 VS, pi16 VT)
 { /* set CARRY and carry out from sum */
     i32 sum[N];
     register int i;
@@ -194,7 +194,7 @@ INLINE static void set_co(SELF_ pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-INLINE static void set_bo(SELF_ pi16 VD, pi16 VS, pi16 VT)
+INLINE static void set_bo(pi16 VD, pi16 VS, pi16 VT)
 { /* set CARRY and borrow out from difference */
     i32 dif[N];
     register int i;
@@ -211,7 +211,7 @@ INLINE static void set_bo(SELF_ pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
-VECTOR_OPERATION VADD(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VADD(v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -225,7 +225,7 @@ VECTOR_OPERATION VADD(SELF_ v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    clr_ci(self_ VD, VS, VT);
+    clr_ci(VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -236,7 +236,7 @@ VECTOR_OPERATION VADD(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VSUB(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VSUB(v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -250,7 +250,7 @@ VECTOR_OPERATION VSUB(SELF_ v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    clr_bi(self_ VD, VS, VT);
+    clr_bi(VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -261,7 +261,7 @@ VECTOR_OPERATION VSUB(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VABS(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VABS(v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -275,7 +275,7 @@ VECTOR_OPERATION VABS(SELF_ v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    do_abs(self_ VD, VS, VT);
+    do_abs(VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -286,7 +286,7 @@ VECTOR_OPERATION VABS(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VADDC(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VADDC(v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -300,7 +300,7 @@ VECTOR_OPERATION VADDC(SELF_ v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    set_co(self_ VD, VS, VT);
+    set_co(VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -311,7 +311,7 @@ VECTOR_OPERATION VADDC(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VSUBC(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VSUBC(v16 vs, v16 vt)
 {
     ALIGNED i16 VD[N];
 #ifdef ARCH_MIN_SSE2
@@ -325,7 +325,7 @@ VECTOR_OPERATION VSUBC(SELF_ v16 vs, v16 vt)
     VS = vs;
     VT = vt;
 #endif
-    set_bo(self_ VD, VS, VT);
+    set_bo(VD, VS, VT);
 #ifdef ARCH_MIN_SSE2
     COMPILER_FENCE();
     vs = *(v16 *)VD;
@@ -336,7 +336,7 @@ VECTOR_OPERATION VSUBC(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VSAW(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VSAW(v16 vs, v16 vt)
 {
     unsigned int element;
 

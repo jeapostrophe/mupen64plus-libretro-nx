@@ -19,20 +19,20 @@
 #include "vu.h"
 
 VECTOR_EXTERN
-    VLT    (SELF_ v16 vs, v16 vt);
+    VLT    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VEQ    (SELF_ v16 vs, v16 vt);
+    VEQ    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VNE    (SELF_ v16 vs, v16 vt);
+    VNE    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VGE    (SELF_ v16 vs, v16 vt);
+    VGE    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VCL    (SELF_ v16 vs, v16 vt);
+    VCL    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VCH    (SELF_ v16 vs, v16 vt);
+    VCH    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VCR    (SELF_ v16 vs, v16 vt);
+    VCR    (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMRG   (SELF_ v16 vs, v16 vt);
+    VMRG   (v16 vs, v16 vt);
 
 #endif

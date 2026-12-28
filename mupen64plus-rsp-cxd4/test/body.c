@@ -28,6 +28,9 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
     case 022: COP2(inst); break;
     case 062: MWC2_load(inst); break;
     case 072: MWC2_store(inst); break;
+    case 041: LH(inst); break;
+    case 045: LHU(inst); break;
+    case 051: SH(inst); break;
     case 043: LW(inst); break;
     case 053: SW(inst); break;
     }

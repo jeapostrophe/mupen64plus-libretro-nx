@@ -57,8 +57,8 @@ int main(int argc, char** argv)
     fa = load(argv[1]); fb = load(argv[2]);
     trials = argc > 3 ? atol(argv[3]) : 1000000;
     for (t = 0; t < (long)sizeof(in.dmem); t++) in.dmem[t] = (uint8_t)rnd();
-    /* 0 to 63 the vector operations, then the four moves, then twelve vector loads, twelve stores, LW and SW */
-    for (kind = 0; kind < 64 + 4 + 24 + 2; kind++) {
+    /* 0 to 63 the vector operations, then the four moves, then twelve vector loads, twelve stores, and five of the scalar ones */
+    for (kind = 0; kind < 64 + 4 + 24 + 5; kind++) {
         char name[16];
         long differ = 0;
         if (kind < 64) {
@@ -67,14 +67,14 @@ int main(int argc, char** argv)
         } else if (kind < 68)
             snprintf(name, sizeof(name), "%s", (const char*[]){ "MFC2", "CFC2", "MTC2", "CTC2" }[kind - 64]);
         else if (kind >= 92)
-            snprintf(name, sizeof(name), kind == 92 ? "LW" : "SW");
+            snprintf(name, sizeof(name), "%s", (const char*[]){ "LW", "SW", "LH", "LHU", "SH" }[kind - 92]);
         else
             snprintf(name, sizeof(name), "%cWC2 %d", kind < 80 ? 'L' : 'S', (kind - 68) % 12);
         for (t = 0; t < trials; t++) {
             uint32_t inst = rnd();
             if (kind < 64) inst = 022u << 26 | 1u << 25 | (inst & 0x01ffffc0) | kind;
             else if (kind < 68) inst = 022u << 26 | (kind - 64) * 2u << 21 | (inst & 0x001fffff);
-            else if (kind >= 92) inst = (kind == 92 ? 043u : 053u) << 26 | (inst & 0x03ffffff);
+            else if (kind >= 92) inst = (uint32_t)"\043\053\041\045\051"[kind - 92] << 26 | (inst & 0x03ffffff);
             else inst = (kind < 80 ? 062u : 072u) << 26 | (inst & 0x03ff07ff) | (kind - 68) % 12 << 11;
             fill(&in);
             if (kind >= 68 && kind < 92 && t < 0x10000) { /* first, every element at every address of DMEM */

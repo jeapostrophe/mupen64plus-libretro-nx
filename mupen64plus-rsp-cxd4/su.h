@@ -20,6 +20,7 @@
 #include <stdio.h>
 
 #include "my_types.h"
+#include "state.h"
 #ifndef RSP_AOT
 #include "rsp.h"
 #endif
@@ -268,13 +269,13 @@ extern pu32 CR[NUMBER_OF_CP0_REGISTERS];
 extern void SP_DMA_READ(void);
 extern void SP_DMA_WRITE(void);
 
-RSP_EXTERN u16 rwR_VCE(SELF);
-RSP_EXTERN void rwW_VCE(SELF_ u16 VCE);
+extern u16 rwR_VCE(void);
+extern void rwW_VCE(u16 VCE);
 
 RSP_EXTERN void MFC2(SELF_ unsigned int rt, unsigned int vs, unsigned int e);
 RSP_EXTERN void MTC2(SELF_ unsigned int rt, unsigned int vd, unsigned int e);
-RSP_EXTERN void CFC2(SELF_ unsigned int rt, unsigned int rd);
-RSP_EXTERN void CTC2(SELF_ unsigned int rt, unsigned int rd);
+extern void CFC2(unsigned int rt, unsigned int rd);
+extern void CTC2(unsigned int rt, unsigned int rd);
 
 /*** Modern pseudo-operations (not real instructions, but nice shortcuts) ***/
 extern void ULW(unsigned int rd, u32 addr);

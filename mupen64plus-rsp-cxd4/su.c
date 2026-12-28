@@ -562,14 +562,15 @@ static INLINE void SW(SELF_ u32 inst)
 
 /*** scalar, coprocessor operations (vector unit) ***/
 
-RSP_BODY u16 rwR_VCE(SELF)
+#ifndef RSP_AOT /* whose flags are aot_vu.h's */
+u16 rwR_VCE(void)
 { /* never saw a game try to read VCE out to a scalar GPR yet */
     register u16 ret_slot;
 
-    ret_slot = 0x00 | (u16)get_VCE(self);
+    ret_slot = 0x00 | (u16)get_VCE();
     return (ret_slot);
 }
-RSP_BODY void rwW_VCE(SELF_ u16 vce)
+void rwW_VCE(u16 vce)
 { /* never saw a game try to write VCE using a scalar GPR yet */
     register int i;
 
@@ -578,6 +579,7 @@ RSP_BODY void rwW_VCE(SELF_ u16 vce)
         cf_vce[i] = (vce >> i) & 1;
     return;
 }
+#endif
 
 RSP_BODY void MFC2(SELF_ unsigned int rt, unsigned int vs, unsigned int e)
 {
@@ -594,27 +596,29 @@ RSP_BODY void MTC2(SELF_ unsigned int rt, unsigned int vd, unsigned int e)
     VR_B(vd, e+0x1) = SR_B(rt, 3);
     return; /* If element == 0xF, it does not matter; loads do not wrap over. */
 }
-RSP_BODY void CFC2(SELF_ unsigned int rt, unsigned int rd)
+#ifndef RSP_AOT
+void CFC2(unsigned int rt, unsigned int rd)
 {
     switch (rd & 3) {
-    case 0:  SR[rt] = (s16)get_VCO(self); break;
-    case 1:  SR[rt] = (s16)get_VCC(self); break;
-    default: SR[rt] = (s16)rwR_VCE(self); break;
+    case 0:  SR[rt] = (s16)get_VCO(); break;
+    case 1:  SR[rt] = (s16)get_VCC(); break;
+    default: SR[rt] = (s16)rwR_VCE(); break;
     }
     SR[zero] = 0x00000000;
     return;
 }
-RSP_BODY void CTC2(SELF_ unsigned int rt, unsigned int rd)
+void CTC2(unsigned int rt, unsigned int rd)
 {
     const u16 vcf = SR[rt] & 0x0000FFFF;
 
     switch (rd & 3) {
-    case 0:  set_VCO(self_ vcf); break;
-    case 1:  set_VCC(self_ vcf); break;
-    default: rwW_VCE(self_ vcf); break;
+    case 0:  set_VCO(vcf); break;
+    case 1:  set_VCC(vcf); break;
+    default: rwW_VCE(vcf); break;
     }
     return;
 }
+#endif
 
 /*** scalar, coprocessor operations (vector unit, scalar cache transfers) ***/
 
@@ -1888,9 +1892,10 @@ static INLINE int REGIMM(SELF_ u32 inst, u32 PC)
     return 1;
 }
 
+#ifndef RSP_AOT
 #ifdef ARCH_MIN_SSE2
 /* vt as the element of op, 020 to 037, gives it to a vector operation */
-static INLINE v16 element(SELF_ unsigned int op, unsigned int vt)
+static INLINE v16 element(unsigned int op, unsigned int vt)
 {
     v16 target;
 
@@ -1936,7 +1941,6 @@ static INLINE v16 element(SELF_ unsigned int op, unsigned int vt)
 }
 #endif
 
-#ifndef RSP_AOT
 static INLINE void MWC2_load(u32 inst)
 {
     s16 offset;
@@ -2008,13 +2012,13 @@ static INLINE void COP2(u32 inst)
         MFC2(self_ vt, vs, vd >> 1);
         break;
     case 002:
-        CFC2(self_ vt, vs);
+        CFC2(vt, vs);
         break;
     case 004:
         MTC2(self_ vt, vs, vd >> 1);
         break;
     case 006:
-        CTC2(self_ vt, vs);
+        CTC2(vt, vs);
         break;
     case 020:
     case 021:
@@ -2028,7 +2032,7 @@ static INLINE void COP2(u32 inst)
     case 022:
     case 023:
 #ifdef ARCH_MIN_SSE2
-        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][(i & 0xE) + (e & 0x1)];
@@ -2041,7 +2045,7 @@ static INLINE void COP2(u32 inst)
     case 026:
     case 027:
 #ifdef ARCH_MIN_SSE2
-        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][(i & 0xC) + (e & 0x3)];
@@ -2058,7 +2062,7 @@ static INLINE void COP2(u32 inst)
     case 036:
     case 037:
 #ifdef ARCH_MIN_SSE2
-        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(self_ op, vt));
+        *(v16 *)(VR[vd]) = COP2_C2[func](*(v16 *)VR[vs], element(op, vt));
 #else
         for (i = 0; i < N; i++)
             shuffle_temporary[i] = VR[vt][e % N];

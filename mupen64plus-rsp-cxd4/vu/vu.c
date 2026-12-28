@@ -24,7 +24,6 @@
 #include "pack.h"
 #endif
 
-#ifndef RSP_AOT
 ALIGNED i16 VR[32][N << VR_STATIC_WRAPAROUND];
 ALIGNED i16 VACC[3][N];
 #ifndef ARCH_MIN_SSE2
@@ -42,7 +41,7 @@ ALIGNED i16 cf_clip[N]; /* $vcc:  high (clip tests:  VCL, VCH, VCR) */
 ALIGNED i16 cf_comp[N]; /* $vcc:  low (VEQ, VNE, VLT, VGE, VCL, VCH, VCR) */
 ALIGNED i16 cf_vce[N]; /* $vce:  vector compare extension register */
 
-VECTOR_OPERATION res_V(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION res_V(v16 vs, v16 vt)
 {
     vt = vs; /* unused */
     message("C2\nRESERVED"); /* uncertain how to handle reserved, untested */
@@ -56,14 +55,14 @@ VECTOR_OPERATION res_V(SELF_ v16 vs, v16 vt)
     return;
 #endif
 }
-VECTOR_OPERATION res_M(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION res_M(v16 vs, v16 vt)
 { /* Ultra64 OS did have these, so one could implement this ext. */
     message("VMUL IQ");
 #ifdef ARCH_MIN_SSE2
-    vs = res_V(self_ vs, vt);
+    vs = res_V(vs, vt);
     return (vs);
 #else
-    res_V(self_ vs, vt);
+    res_V(vs, vt);
     return;
 #endif
 }
@@ -85,10 +84,8 @@ VECTOR_OPERATION (*COP2_C2[8 * 8])(v16, v16) = {
     res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  , /* 111 */
 }; /* 000     001     010     011     100     101     110     111 */
 
-#endif
-
 #ifndef ARCH_MIN_SSE2
-RSP_BODY u16 get_VCO(SELF)
+u16 get_VCO(void)
 {
     register u16 vco;
 
@@ -111,7 +108,7 @@ RSP_BODY u16 get_VCO(SELF)
       | (cf_co[0x0 % 8] << 0x0);
     return (vco); /* Big endian becomes little. */
 }
-RSP_BODY u16 get_VCC(SELF)
+u16 get_VCC(void)
 {
     register u16 vcc;
 
@@ -134,7 +131,7 @@ RSP_BODY u16 get_VCC(SELF)
       | (cf_comp[0x0 % 8] << 0x0);
     return (vcc); /* Big endian becomes little. */
 }
-RSP_BODY u8 get_VCE(SELF)
+u8 get_VCE(void)
 {
     int result;
     register u8 vce;
@@ -152,7 +149,7 @@ RSP_BODY u8 get_VCE(SELF)
     return (vce); /* Big endian becomes little. */
 }
 #else
-RSP_BODY u16 get_VCO(SELF)
+u16 get_VCO(void)
 {
     v16 xmm, hi, lo;
     register u16 vco;
@@ -170,7 +167,7 @@ RSP_BODY u16 get_VCO(SELF)
     vco = _mm_movemask_epi8(xmm) & 0x0000FFFF; /* PMOVMSKB combines each MSB. */
     return (vco);
 }
-RSP_BODY u16 get_VCC(SELF)
+u16 get_VCC(void)
 {
     v16 xmm, hi, lo;
     register u16 vcc;
@@ -188,7 +185,7 @@ RSP_BODY u16 get_VCC(SELF)
     vcc = _mm_movemask_epi8(xmm) & 0x0000FFFF; /* PMOVMSKB combines each MSB. */
     return (vcc);
 }
-RSP_BODY u8 get_VCE(SELF)
+u8 get_VCE(void)
 {
     v16 xmm, hi, lo;
     register u8 vce;
@@ -208,7 +205,7 @@ RSP_BODY u8 get_VCE(SELF)
  * CTC2 resources
  * not sure how to vectorize going the other direction into SSE2
  */
-RSP_BODY void set_VCO(SELF_ u16 vco)
+void set_VCO(u16 vco)
 {
     register int i;
 
@@ -218,7 +215,7 @@ RSP_BODY void set_VCO(SELF_ u16 vco)
         cf_ne[i] = (vco >> (i + 0x8)) & 1;
     return; /* Little endian becomes big. */
 }
-RSP_BODY void set_VCC(SELF_ u16 vcc)
+void set_VCC(u16 vcc)
 {
     register int i;
 
@@ -228,7 +225,7 @@ RSP_BODY void set_VCC(SELF_ u16 vcc)
         cf_clip[i] = (vcc >> (i + 0x8)) & 1;
     return; /* Little endian becomes big. */
 }
-RSP_BODY void set_VCE(SELF_ u8 vce)
+void set_VCE(u8 vce)
 {
     register int i;
 

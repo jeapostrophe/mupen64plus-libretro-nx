@@ -8,15 +8,17 @@
 \******************************************************************************/
 
 #define RSP_AOT
-#include "sse2neon/SSE2NEON.h"
-#define ARCH_MIN_SSE2
-#include "vu/add.c"
-#include "vu/divide.c"
-#include "vu/logical.c"
-#include "vu/multiply.c"
-#include "vu/select.c"
-#include "vu/vu.c"
+#include <arm_neon.h>
+#include "my_types.h"
+/* The interpreter's vector unit is left out, but for its divider and its loads and stores */
+#define _VU_H_
+#define _SELECT_H_
+#define _DIVIDE_H_
+#define N 8
+typedef int16x8_t v16;
 #include "su.c"
+#include "vu/divide.c"
+#include "aot_vu.h"
 #include "host.h"
 
 /*
@@ -42,8 +44,8 @@
         *(v16 *)s.vr[0] = vt; \
         op(&s, 0, element, 0, 1); \
     }
-ANY_LOAD(LBV) ANY_LOAD(LLV) ANY_LOAD(LDV) ANY_LOAD(LQV) ANY_LOAD(LRV) ANY_LOAD(LPV) ANY_LOAD(LUV) ANY_LOAD(LHV)
-ANY_STORE(SBV) ANY_STORE(SSV) ANY_STORE(SDV) ANY_STORE(SQV) ANY_STORE(SRV) ANY_STORE(SPV) ANY_STORE(SUV)
+ANY_LOAD(LSV) ANY_LOAD(LLV) ANY_LOAD(LDV) ANY_LOAD(LQV) ANY_LOAD(LRV) ANY_LOAD(LPV) ANY_LOAD(LUV) ANY_LOAD(LHV)
+ANY_STORE(SSV) ANY_STORE(SLV) ANY_STORE(SDV) ANY_STORE(SQV) ANY_STORE(SRV) ANY_STORE(SPV) ANY_STORE(SUV)
 ANY_STORE(SHV) ANY_STORE(SFV)
 
 /* DMEM is words in the host's order, and a vector register is halfwords in the RSP's: a pair of halfwords is swapped */
@@ -119,9 +121,10 @@ AOT_LS(LLV)
 {
     ADDR(4);
 
-    if ((addr & 1) == 0)
-        LLV(self_ vt, e, offset, base);
-    else
+    if ((e & 3) == 0 && (addr & 3) == 0) {
+        const u32 pair = *(pu32)(DMEM + addr);
+        ((pi32)VR[vt])[e / 4] = (s32)(pair << 16 | pair >> 16);
+    } else
         VT = (int16x8_t)LLV_any(DMEM, (v16)VT, e, addr);
 }
 AOT_LS(SSV)
@@ -133,10 +136,59 @@ AOT_LS(SSV)
     else
         SSV_any(DMEM, (v16)VT, e, addr);
 }
-VIA_ANY_LOAD(LBV, 1) VIA_ANY_LOAD(LPV, 8) VIA_ANY_LOAD(LUV, 8) VIA_ANY_LOAD(LHV, 16)
-VIA_ANY_STORE(SBV, 1) VIA_ANY_STORE(SRV, 16) VIA_ANY_STORE(SPV, 8) VIA_ANY_STORE(SUV, 8) VIA_ANY_STORE(SHV, 16)
-VIA_ANY_STORE(SFV, 16)
-VIA_BODY(LSV) VIA_BODY(SLV) VIA_BODY(LTV) VIA_BODY(STV) VIA_BODY(LFV) VIA_BODY(SWV)
+/* A byte to each element, or from each: its high eight bits (P), or the eight under the highest (U) */
+#define BYTES(op, shift) \
+    AOT_LS(L##op) { \
+        ADDR(8); \
+        if (e == 0 && (addr & 7) == 0) \
+            VT = vreinterpretq_s16_u16(vshll_n_u8(vrev32_u8(vld1_u8(DMEM + addr)), shift)); \
+        else \
+            VT = L##op##_any(DMEM, VT, e, addr); \
+    } \
+    AOT_LS(S##op) { \
+        ADDR(8); \
+        if (e == 0 && (addr & 7) == 0) \
+            vst1_u8(DMEM + addr, vrev32_u8(vshrn_n_u16(vreinterpretq_u16_s16(VT), shift))); \
+        else \
+            S##op##_any(DMEM, VT, e, addr); \
+    }
+BYTES(PV, 8) BYTES(UV, 7)
+/* Two bytes, or one, of an element */
+AOT_LS(LBV)
+{
+    ADDR(1);
+    const u16 old = (u16)VR[vt][e / 2], byte = DMEM[BES(addr)];
+
+    VR[vt][e / 2] = (s16)(e & 1 ? (old & 0xFF00) | byte : (old & 0x00FF) | byte << 8);
+}
+AOT_LS(SBV)
+{
+    ADDR(1);
+
+    DMEM[BES(addr)] = (u8)((u16)VR[vt][e / 2] >> (e & 1 ? 0 : 8));
+}
+AOT_LS(LSV)
+{
+    ADDR(2);
+
+    if ((e & 1) == 0 && (addr & 1) == 0)
+        VR[vt][e / 2] = *(pi16)(DMEM + HES(addr));
+    else
+        VT = LSV_any(DMEM, VT, e, addr);
+}
+AOT_LS(SLV)
+{
+    ADDR(4);
+
+    if ((e & 3) == 0 && (addr & 3) == 0) {
+        const u32 pair = (u32)((pi32)VR[vt])[e / 4];
+        *(pu32)(DMEM + addr) = pair << 16 | pair >> 16;
+    } else
+        SLV_any(DMEM, VT, e, addr);
+}
+VIA_ANY_LOAD(LHV, 16)
+VIA_ANY_STORE(SRV, 16) VIA_ANY_STORE(SHV, 16) VIA_ANY_STORE(SFV, 16)
+VIA_BODY(LTV) VIA_BODY(STV) VIA_BODY(LFV) VIA_BODY(SWV)
 
 static NOINLINE u32 LW_any(pu8 dmem, u32 addr)
 {
@@ -163,6 +215,32 @@ static INLINE void AOT_SW(SELF_ u32 inst)
         SW(self_ inst);
     else
         *(u32 *)(DMEM + (addr & 0xFFC)) = SR[(inst >> 16) % (1 << 5)];
+}
+
+/* A halfword, where its address is even */
+#define HALF(op, type) \
+    static NOINLINE u32 op##_any(pu8 dmem, u32 addr) { \
+        struct rsp_state s; \
+        s.dmem = dmem; \
+        s.sr[1] = addr; \
+        op(&s, 1 << 21 | 2 << 16); \
+        return s.sr[2]; \
+    } \
+    static INLINE void AOT_##op(SELF_ u32 inst) { \
+        const unsigned int rt = (inst >> 16) % (1 << 5); \
+        const u32 addr = SR[(inst >> 21) % (1 << 5)] + (s16)(inst & 0x0000FFFFul); \
+        SR[rt] = addr & 1 ? op##_any(DMEM, addr) : (u32)*(const type *)(DMEM + (HES(addr) & 0xFFE)); \
+        SR[zero] = 0x00000000; \
+    }
+HALF(LH, s16) HALF(LHU, u16)
+static INLINE void AOT_SH(SELF_ u32 inst)
+{
+    const u32 addr = SR[(inst >> 21) % (1 << 5)] + (s16)(inst & 0x0000FFFFul);
+
+    if (addr & 1)
+        SH(self_ inst);
+    else
+        *(u16 *)(DMEM + (HES(addr) & 0xFFE)) = (u16)SR[(inst >> 16) % (1 << 5)];
 }
 
 /* The moves between the units take a halfword at an even element, or two bytes that may be of two of them */
@@ -196,12 +274,28 @@ static INLINE void AOT_MTC2(SELF_ unsigned int rt, unsigned int vd, unsigned int
         VR[vd][e / 2] = (s16)SR[rt];
 }
 
-/* A vector operation, by its name: what COP2 does with its table */
-#define VOP(op, word) do { \
-        const unsigned op_ = ((word) >> 21) & 31, vt_ = ((word) >> 16) & 31, vs_ = ((word) >> 11) & 31, vd_ = ((word) >> 6) & 31; \
-        inst_word = (word); \
-        *(v16 *)VR[vd_] = op(self_ *(v16 *)VR[vs_], element(self_ op_, vt_)); \
-    } while (0)
+/* CP0: only a write, or a read that counts, can halt the task */
+static INLINE void AOT_MFC0(SELF_ const struct rsp_host* h, unsigned rt, unsigned rd)
+{
+    if (rd == 7) {
+        h->mfc0(rt, rd);
+        SR[rt] = h->sr[rt];
+        return;
+    }
+    SR[rt] = *h->cp0[rd];
+    SR[zero] = 0;
+    if (rd == 4 && ++h->reads[rt] >= *h->most_reads)
+        *h->cp0[4] |= SP_STATUS_HALT;
+}
+static INLINE void AOT_MTC0(SELF_ const struct rsp_host* h, unsigned rt, unsigned rd)
+{
+    if (rd < 2)
+        *h->cp0[rd] = SR[rt] & 0xFFFFFFF8;
+    else {
+        h->sr[rt] = SR[rt];
+        h->mtc0[rd](rt);
+    }
+}
 
 static INLINE void state_in(SELF_ const struct rsp_host* h)
 {
@@ -211,13 +305,15 @@ static INLINE void state_in(SELF_ const struct rsp_host* h)
         SR[i] = h->sr[i];
         *(v16 *)VR[i] = *(v16 *)h->vr[i];
     }
-    for (i = 0; i < 3; i++)
-        *(v16 *)VACC[i] = *(v16 *)h->acc[i];
-    *(v16 *)cf_ne = *(v16 *)h->ne;
-    *(v16 *)cf_co = *(v16 *)h->co;
-    *(v16 *)cf_clip = *(v16 *)h->clip;
-    *(v16 *)cf_comp = *(v16 *)h->comp;
-    *(v16 *)cf_vce = *(v16 *)h->vce;
+    /* as the interpreter has them: the accumulator's bits 47..32, 31..16 and 15..0, and a flag is 1 */
+    HM.val[0] = vreinterpretq_s32_s16(vzip1q_s16(vld1q_s16(h->acc[1]), vld1q_s16(h->acc[0])));
+    HM.val[1] = vreinterpretq_s32_s16(vzip2q_s16(vld1q_s16(h->acc[1]), vld1q_s16(h->acc[0])));
+    LO = vld1q_s16(h->acc[2]);
+    cf_ne = vnegq_s16(vld1q_s16(h->ne));
+    cf_co = vnegq_s16(vld1q_s16(h->co));
+    cf_clip = vnegq_s16(vld1q_s16(h->clip));
+    cf_comp = vnegq_s16(vld1q_s16(h->comp));
+    cf_vce = vnegq_s16(vld1q_s16(h->vce));
     DivIn = *h->div_in;
     DivOut = *h->div_out;
     DPH = *h->dph;
@@ -231,13 +327,14 @@ static INLINE void state_out(SELF_ const struct rsp_host* h)
         h->sr[i] = SR[i];
         *(v16 *)h->vr[i] = *(v16 *)VR[i];
     }
-    for (i = 0; i < 3; i++)
-        *(v16 *)h->acc[i] = *(v16 *)VACC[i];
-    *(v16 *)h->ne = *(v16 *)cf_ne;
-    *(v16 *)h->co = *(v16 *)cf_co;
-    *(v16 *)h->clip = *(v16 *)cf_clip;
-    *(v16 *)h->comp = *(v16 *)cf_comp;
-    *(v16 *)h->vce = *(v16 *)cf_vce;
+    vst1q_s16(h->acc[0], HIGHS(HM));
+    vst1q_s16(h->acc[1], LOWS(HM));
+    vst1q_s16(h->acc[2], LO);
+    vst1q_s16(h->ne, vnegq_s16(cf_ne));
+    vst1q_s16(h->co, vnegq_s16(cf_co));
+    vst1q_s16(h->clip, vnegq_s16(cf_clip));
+    vst1q_s16(h->comp, vnegq_s16(cf_comp));
+    vst1q_s16(h->vce, vnegq_s16(cf_vce));
     *h->div_in = DivIn;
     *h->div_out = DivOut;
     *h->dph = DPH;

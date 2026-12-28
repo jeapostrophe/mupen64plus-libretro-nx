@@ -19,20 +19,20 @@
 #include "vu.h"
 
 VECTOR_EXTERN
-    VRCP   (SELF_ v16 vs, v16 vt);
+    VRCP   (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VRCPL  (SELF_ v16 vs, v16 vt);
+    VRCPL  (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VRCPH  (SELF_ v16 vs, v16 vt);
+    VRCPH  (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VMOV   (SELF_ v16 vs, v16 vt);
+    VMOV   (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VRSQ   (SELF_ v16 vs, v16 vt);
+    VRSQ   (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VRSQL  (SELF_ v16 vs, v16 vt);
+    VRSQL  (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VRSQH  (SELF_ v16 vs, v16 vt);
+    VRSQH  (v16 vs, v16 vt);
 VECTOR_EXTERN
-    VNOP   (SELF_ v16 vs, v16 vt);
+    VNOP   (v16 vs, v16 vt);
 
 #endif

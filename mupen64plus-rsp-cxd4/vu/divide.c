@@ -14,6 +14,7 @@
 \******************************************************************************/
 
 #include "divide.h"
+#include "../state.h"
 
 #ifndef RSP_AOT
 static s32 DivIn = 0; /* buffered numerator of division read from vector file */
@@ -1076,12 +1077,7 @@ enum {
 /*, SP_DIV_PRECISION_CURRENT */
 };
 
-#ifdef RSP_AOT
-INLINE
-#else
-NOINLINE
-#endif
-static void do_div(SELF_ i32 data, int sqrt, int precision)
+NOINLINE static void do_div(SELF_ i32 data, int sqrt, int precision)
 {
     i32 addr;
     int fetch;
@@ -1129,7 +1125,8 @@ static void do_div(SELF_ i32 data, int sqrt, int precision)
     return;
 }
 
-VECTOR_OPERATION VRCP(SELF_ v16 vs, v16 vt)
+#ifndef RSP_AOT /* which has these over its own registers: aot_vu.h */
+VECTOR_OPERATION VRCP(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1137,7 +1134,7 @@ VECTOR_OPERATION VRCP(SELF_ v16 vs, v16 vt)
     const unsigned int element = (inst_word >> 21) & 0x7;
 
     DivIn = (i32)VR[target][element];
-    do_div(self_ DivIn, SP_DIV_SQRT_NO, SP_DIV_PRECISION_SINGLE);
+    do_div(DivIn, SP_DIV_SQRT_NO, SP_DIV_PRECISION_SINGLE);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1156,7 +1153,7 @@ VECTOR_OPERATION VRCP(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VRCPL(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VRCPL(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1167,7 +1164,7 @@ VECTOR_OPERATION VRCPL(SELF_ v16 vs, v16 vt)
         DivIn  = (s32)(s16)(VR[target][element]);
     else
         DivIn |= (s32)(u16)(VR[target][element] & 0xFFFFu);
-    do_div(self_ DivIn, SP_DIV_SQRT_NO, DPH);
+    do_div(DivIn, SP_DIV_SQRT_NO, DPH);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1186,7 +1183,7 @@ VECTOR_OPERATION VRCPL(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VRCPH(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VRCPH(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1212,7 +1209,7 @@ VECTOR_OPERATION VRCPH(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VMOV(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VMOV(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1235,7 +1232,7 @@ VECTOR_OPERATION VMOV(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VRSQ(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VRSQ(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1243,7 +1240,7 @@ VECTOR_OPERATION VRSQ(SELF_ v16 vs, v16 vt)
     const unsigned int element = (inst_word >> 21) & 0x7;
 
     DivIn = (i32)VR[target][element];
-    do_div(self_ DivIn, SP_DIV_SQRT_YES, SP_DIV_PRECISION_SINGLE);
+    do_div(DivIn, SP_DIV_SQRT_YES, SP_DIV_PRECISION_SINGLE);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1262,7 +1259,7 @@ VECTOR_OPERATION VRSQ(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VRSQL(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VRSQL(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1273,7 +1270,7 @@ VECTOR_OPERATION VRSQL(SELF_ v16 vs, v16 vt)
         DivIn  = (s32)(s16)(VR[target][element]);
     else
         DivIn |= (s32)(u16)(VR[target][element] & 0xFFFFu);
-    do_div(self_ DivIn, SP_DIV_SQRT_YES, DPH);
+    do_div(DivIn, SP_DIV_SQRT_YES, DPH);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1292,7 +1289,7 @@ VECTOR_OPERATION VRSQL(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VRSQH(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VRSQH(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
     const int source = (inst_word & 0x0000FFFF) >> 11;
@@ -1318,7 +1315,7 @@ VECTOR_OPERATION VRSQH(SELF_ v16 vs, v16 vt)
 #endif
 }
 
-VECTOR_OPERATION VNOP(SELF_ v16 vs, v16 vt)
+VECTOR_OPERATION VNOP(v16 vs, v16 vt)
 {
     const int result = (inst_word & 0x000007FF) >>  6;
 
@@ -1332,3 +1329,4 @@ VECTOR_OPERATION VNOP(SELF_ v16 vs, v16 vt)
     return;
 #endif
 }
+#endif

@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #define RSP_AOT_MAGIC   0x50535254u /* "TRSP" */
-#define RSP_AOT_VERSION 1u
+#define RSP_AOT_VERSION 2u
 
 /* The interpreter's registers, read as a program starts and written back as it stops, and its own functions, which a
  * program calls so that it imports nothing. */
@@ -22,7 +22,9 @@ struct rsp_host {
     int32_t *div_in, *div_out;
     int* dph;
     unsigned char* dmem;
-    const uint32_t* status;                     /* SP_STATUS: the interpreter stops at HALT after any CP0 move */
+    uint32_t* const* cp0;                       /* CP0's registers. The interpreter stops at SP_STATUS's HALT after any move */
+    short* reads;                               /* a register's reads of SP_STATUS in this task, and how many halt it */
+    const int* most_reads;
     const int* imem_written;                    /* set by a DMA into IMEM: the program may no longer be there */
     void (*mfc0)(unsigned int rt, unsigned int rd);
     void (*const* mtc0)(unsigned int rt);       /* by CP0 register */
@@ -31,8 +33,9 @@ struct rsp_host {
 
 /*
  * An image has two symbols:
- * - rt_rsp_meta: RSP_AOT_MAGIC, RSP_AOT_VERSION, the number of programs, then for each: where in IMEM its words are,
- *   where in the ROM the same words are, and how many bytes. A program runs only while IMEM holds the ROM's words.
+ * - rt_rsp_meta: RSP_AOT_MAGIC, RSP_AOT_VERSION, the number of programs, then for each: the number of its spans, and for
+ *   each of those where in IMEM its words are, where in the ROM the same words are, and how many bytes. A program is one
+ *   content of IMEM, its overlays in place, and runs only while IMEM holds the ROM's words in every span.
  * - rt_rsp_run(host, program, pc): runs it from pc, a byte address in IMEM, and answers where it stopped: the same
  *   form, with RSP_AOT_ENDED set where the task ended (BREAK or HALT). It answers pc itself, with nothing done, where
  *   pc is no entry of it.

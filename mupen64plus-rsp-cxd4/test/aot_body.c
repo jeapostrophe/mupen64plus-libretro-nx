@@ -30,8 +30,10 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
     memcpy(SR, s->sr, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(VR[i], s->vr[i], 16);
-    memcpy(VACC, s->acc, sizeof(VACC));
-    set_VCO(self_ s->vco); set_VCC(self_ s->vcc); rwW_VCE(self_ s->vce);
+    HM.val[0] = vreinterpretq_s32_s16(vzip1q_s16(vld1q_s16(s->acc[1]), vld1q_s16(s->acc[0])));
+    HM.val[1] = vreinterpretq_s32_s16(vzip2q_s16(vld1q_s16(s->acc[1]), vld1q_s16(s->acc[0])));
+    LO = vld1q_s16(s->acc[2]);
+    cf_co = flags(s->vco); cf_ne = flags(s->vco >> 8); cf_comp = flags(s->vcc); cf_clip = flags(s->vcc >> 8); cf_vce = flags(s->vce);
     DivIn = s->div_in; DivOut = s->div_out; DPH = s->dph;
     DMEM = s->dmem;
 
@@ -40,9 +42,9 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
         if (inst >> 25 & 1) vop(self_ inst);
         else switch (inst >> 21 & 31) {
         case 0: AOT_MFC2(self_ vt, rd, e); break;
-        case 2: CFC2(self_ vt, rd); break;
+        case 2: AOT_CFC2(self_ vt, rd); break;
         case 4: AOT_MTC2(self_ vt, rd, e); break;
-        case 6: CTC2(self_ vt, rd); break;
+        case 6: AOT_CTC2(self_ vt, rd); break;
         }
         break;
     case 062:
@@ -52,6 +54,9 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
         LS(6, LPV, SPV) LS(7, LUV, SUV) LS(8, LHV, SHV) LS(9, LFV, SFV) LS(11, LTV, STV)
         }
         break;
+    case 041: AOT_LH(self_ inst); break;
+    case 045: AOT_LHU(self_ inst); break;
+    case 051: AOT_SH(self_ inst); break;
     case 043: AOT_LW(self_ inst); break;
     case 053: AOT_SW(self_ inst); break;
     }
@@ -59,7 +64,7 @@ __attribute__((visibility("default"))) void step(struct state* s, uint32_t inst)
     memcpy(s->sr, SR, sizeof(SR));
     for (i = 0; i < 32; i++)
         memcpy(s->vr[i], VR[i], 16);
-    memcpy(s->acc, VACC, sizeof(VACC));
-    s->vco = get_VCO(self); s->vcc = get_VCC(self); s->vce = get_VCE(self);
+    vst1q_s16(s->acc[0], HIGHS(HM)); vst1q_s16(s->acc[1], LOWS(HM)); vst1q_s16(s->acc[2], LO);
+    s->vco = bits(cf_ne) << 8 | bits(cf_co); s->vcc = bits(cf_clip) << 8 | bits(cf_comp); s->vce = bits(cf_vce);
     s->div_in = DivIn; s->div_out = DivOut; s->dph = DPH;
 }
