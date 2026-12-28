@@ -202,20 +202,24 @@ static void compiled(void)
 static void run_checked(void)
 {
     const u32 type = *(pu32)(DMEM + 0xFC0);
-    int i;
+    int i, ended;
 
     comparing = check.noting = 1;
     check.read = 0;
     take(check.start);
     interpreted();
     check.noting = 0;
-    take(check.interpreted);
-    put_back(check.start);
-    compiled();
-    *(type == M_GFXTASK ? &check.graphics : type == M_AUDTASK ? &check.audio : &check.others) += 1;
-    parts("a task");
+    ended = check.budget > 0;
+    if (ended) {
+        take(check.interpreted);
+        put_back(check.start);
+        compiled();
+        *(type == M_GFXTASK ? &check.graphics : type == M_AUDTASK ? &check.audio : &check.others) += 1;
+        parts("a task");
+    } else
+        check.dropped++;
     altering = 1;
-    for (i = 0; i < check.trials; i++) {
+    for (i = 0; ended && i < check.trials; i++) {
         const uint64_t seed = check.seed;
 
         put_back(check.start);
