@@ -30,7 +30,7 @@ static void fill(struct state* s)
     /* half the time the accumulator holds a sign-extended product, as programs leave it */
     if (rnd() % 2) for (j = 0; j < 8; j++) s->acc[0][j] = s->acc[1][j] >> 15;
     s->vco = rnd() & 0xffff; s->vcc = rnd() & 0xffff; s->vce = rnd() & 0xff;
-    s->div_in = (int32_t)rnd(); s->div_out = (int32_t)rnd(); s->dph = rnd() & 1;
+    s->div_in = (int32_t)rnd(); s->div_out = (int32_t)rnd(); s->dph = -(int32_t)(rnd() & 1); /* SP_DIV_PRECISION_SINGLE or DOUBLE */
 }
 static step_fn load(const char* path)
 {
