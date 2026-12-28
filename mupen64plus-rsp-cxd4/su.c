@@ -104,8 +104,12 @@ static int imem_written;
 /* aot_check.c is running an altered task, whose DMAs may go anywhere: one past RDRAM's end is left out, both ways */
 static int altering;
 /* What only words that are no code do was done: a reserved branch, which goes where the last jump before it went (where a
- * compiled program's last jump went is not kept), or a kick */
+ * compiled program's last jump went is not kept) */
 static int leftover;
+/* aot_check.c runs a task to compare it: its kicks go to no RDP but are kept, and where in RDRAM it reads is noted */
+static int comparing;
+static void check_kick(void);
+static void check_reads(void);
 #define LEFT_OUT(length) (altering && (*CR[0x1] & 0x00FFFFFFul) + (((length) & 0xFFF) + 1 + ((length) >> 20)) \
     * ((((length) >> 12) & 0xFF) + 1) > 0x00800000ul)
 #else
@@ -117,6 +121,10 @@ static void MT_DMA_READ_LENGTH(unsigned int rt)
     *CR[0x2] = SR[rt] | 07;
     if (LEFT_OUT(*CR[0x2]))
         return;
+#ifdef RT_TRACE
+    if (comparing)
+        check_reads();
+#endif
     SP_DMA_READ();
     /* one that starts in DMEM runs on into IMEM */
     imem_written |= (*CR[0x0] & 0x1000) || (*CR[0x0] & 0xFFF) + ((*CR[0x2] & 0xFFF) + 1) * (((*CR[0x2] >> 12) & 0xFF) + 1) > 0x1000;
@@ -192,15 +200,15 @@ static void MT_CMD_START(unsigned int rt)
 }
 static void MT_CMD_END(unsigned int rt)
 {
-#ifdef RT_TRACE
-    if (altering) { /* no audio draws: it runs what is no code, whose commands would have the GPU write to RDRAM */
-        leftover = 1;
-        return;
-    }
-#endif
     if (GET_RCP_REG(DPC_BUFBUSY_REG))
         message("MTC0\nCMD_END"); /* This is just CA-related. */
     GET_RCP_REG(DPC_END_REG) = SR[rt] & 0xFFFFFFF8ul;
+#ifdef RT_TRACE
+    if (comparing) {
+        check_kick();
+        return;
+    }
+#endif
     if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
         return;
     GET_RSP_INFO(ProcessRdpList)();
@@ -2289,7 +2297,7 @@ static void run_compiled(void) { check.budget = 2 * BUDGET; run_programs(1); }
 NOINLINE void run_task(void)
 {
 #ifdef RT_TRACE
-    if (check.on && aot.count != 0 && *(pu32)(DMEM + 0xFC0) == M_AUDTASK) {
+    if (check.on && aot.count != 0) {
         run_checked();
         return;
     }

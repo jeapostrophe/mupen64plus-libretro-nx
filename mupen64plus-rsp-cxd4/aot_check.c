@@ -1,16 +1,20 @@
 /******************************************************************************\
 * retro-trainer PLAN RT-150: M64P_RSP=check, in the RT_TRACE build alone. Each *
-* audio task is run by the interpreter and then, from the same start, by the   *
-* image's programs, and all either can leave is compared.                      *
+* task is run by the interpreter and then, from the same start, by the image's *
+* programs, and all either can leave is compared, with what each handed the    *
+* RDP. Then it runs once more, for the game.                                   *
 * License: CC0, as the rest of CXD4.                                           *
 \******************************************************************************/
 
 /*
- * M64P_RSP_TRIALS=<n> runs each task n times more with words of its command list or of the program's data changed at
- * random, both ways again, to reach what no recorded play does; one the interpreter can't end within a budget, or
- * that runs into words with no meaning (su.c's leftover), is dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
+ * M64P_RSP_TRIALS=<n> runs each task n times more, both ways again, with a few words changed at random of what it read
+ * from RDRAM (its commands, its data, an overlay), or the CPU's asking it to yield, or its having yielded, to reach what
+ * no recorded play does. One the interpreter can't end within a budget, or that runs into words with no meaning (su.c's
+ * leftover), is dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
  */
-enum { RAM = 0x800000, BUDGET = 4000000 };
+enum { RAM = 0x800000, BUDGET = 4000000, READS = 4096 };
+/* what a run handed the RDP: of each kick where it began, where it ended, and its words */
+struct kicked { u32* words; size_t count, room; };
 struct snapshot {
     unsigned char sp[0x2000];
     u32 cr[16], mi, pc, sr[32];
@@ -23,7 +27,11 @@ struct snapshot {
 static struct {
     int on, trials;
     struct snapshot *start, *interpreted, *compiled;
-    uint64_t seed, tasks, altered, dropped, differ;
+    struct kicked by_interpreted, by_compiled, *kicked;
+    struct { u32 at, size; } reads[READS]; /* the last places in RDRAM the interpreter's run of the real task read */
+    uint32_t read;
+    int noting;
+    uint64_t seed, graphics, audio, others, altered, dropped, differ, kicks;
     int budget;                 /* the instructions a run may still interpret */
 } check;
 
@@ -67,47 +75,102 @@ static void put_back(const struct snapshot* s)
     memcpy(DRAM, s->ram, RAM);
 }
 
+static void keep(const void* words, size_t count)
+{
+    struct kicked* k = check.kicked;
+
+    if (k->count + count > k->room) {
+        k->room = 2 * (k->count + count);
+        k->words = realloc(k->words, k->room * sizeof(*k->words));
+        if (!k->words)
+            abort();
+    }
+    memcpy(k->words + k->count, words, count * sizeof(*k->words));
+    k->count += count;
+}
+
+/* A kick, for what paraLLEl's process_commands would do of it: it takes the words there are, from RDRAM or DMEM */
+static void check_kick(void)
+{
+    const u32 ends[2] = { *CR[0xA] & 0x00FFFFF8, *CR[0x9] & 0x00FFFFF8 };
+    u32 at;
+
+    keep(ends, 2);
+    check.kicks++;
+    if (ends[1] <= ends[0])
+        return;
+    if (*CR[0xB] & 1)
+        for (at = ends[0]; at < ends[1]; at += 8)
+            keep(DMEM + (at & 0xFF8), 2);
+    else if (ends[1] <= RAM)
+        keep(DRAM + ends[0], (ends[1] - ends[0]) / 4);
+    *CR[0x8] = *CR[0xA] = *CR[0x9];
+}
+
+static void check_reads(void)
+{
+    const u32 at = *CR[0x1] & 0x00FFFFF8, size = ((*CR[0x2] & 0xFFF) + 1 + (*CR[0x2] >> 20)) * (((*CR[0x2] >> 12) & 0xFF) + 1);
+
+    if (!check.noting || at + size > RAM)
+        return;
+    check.reads[check.read % READS].at = at;
+    check.reads[check.read++ % READS].size = size;
+}
+
 static uint32_t check_random(void)
 {
     check.seed ^= check.seed << 13; check.seed ^= check.seed >> 7; check.seed ^= check.seed << 17;
     return (uint32_t)(check.seed >> 16);
 }
 
-/* Changes a few words of the task DMEM's header names: of its command list, mostly, or of the program's data */
+/* Changes a few words of what the task read, and, one time in eight, whether it is asked to yield or has yielded */
 static void alter(void)
 {
-    const u32 list = *(pu32)(DMEM + 0xFF0) & 0x7FFFF8, words = *(pu32)(DMEM + 0xFF4) / 4;
-    const u32 data = *(pu32)(DMEM + 0xFD8) & 0x7FFFF8;
+    const uint32_t places = check.read < READS ? check.read : READS;
     int n = 1 + check_random() % 4;
 
-    while (n--) {
-        const u32 how = check_random() % 8;
-        pu32 word = (pu32)(DRAM + ((list + 4 * (words ? check_random() % words : 0)) & 0x7FFFFC));
+    if (check_random() % 16 == 0)
+        *CR[0x4] |= SP_STATUS_SIG0;
+    if (check_random() % 16 == 0)
+        *(pu32)(DMEM + 0xFC4) ^= 1; /* OS_TASK_YIELDED, of the task's header */
+    while (places && n--) {
+        const uint32_t place = check_random() % places, how = check_random() % 8;
+        pu32 word = (pu32)(DRAM + check.reads[place].at + (check_random() % check.reads[place].size & ~3u));
 
-        if (how == 0)
-            word = (pu32)(DRAM + ((data + 4 * (check_random() % 0x200)) & 0x7FFFFC));
         if (how < 4)
             *word ^= 1u << (check_random() % 32);
         else if (how < 6)
             *word = check_random();
-        else /* another command, its words as they are */
-            *word = (*word & 0x00FFFFFF) | (check_random() % 16) << 24;
+        else { /* another command, its words as they are */
+            word = (pu32)((uintptr_t)word & ~(uintptr_t)7);
+            *word = (*word & 0x00FFFFFF) | check_random() << 24;
+        }
     }
 }
+
+static unsigned long long tasks(void) { return check.graphics + check.audio + check.others; }
 
 /* Says where two ends of a task part: 1 if they do */
 static int parts(const char* what)
 {
     const struct snapshot *a = check.interpreted, *b = check.compiled;
+    const struct kicked *k = &check.by_interpreted, *l = &check.by_compiled;
     size_t i = 0;
 
+    if (k->count != l->count || memcmp(k->words, l->words, k->count * sizeof(*k->words)) != 0) {
+        while (i < k->count && i < l->count && k->words[i] == l->words[i])
+            i++;
+        if (check.differ++ < 20)
+            fprintf(stderr, "RSP check: %s after task %llu: they part first at word %zu of %zu handed to the RDP\n", what, tasks(), i, k->count);
+        return 1;
+    }
     if (memcmp(a, b, sizeof(*a)) == 0)
         return 0;
     while (((const unsigned char*)a)[i] == ((const unsigned char*)b)[i])
         i++;
     if (check.differ++ < 20) {
 #define IN(member) if (i >= offsetof(struct snapshot, member) && i < offsetof(struct snapshot, member) + sizeof(a->member)) \
-        fprintf(stderr, "RSP check: %s after task %llu: they part first at " #member " + 0x%zx\n", what, (unsigned long long)check.tasks, i - offsetof(struct snapshot, member));
+        fprintf(stderr, "RSP check: %s after task %llu: they part first at " #member " + 0x%zx\n", what, tasks(), i - offsetof(struct snapshot, member));
         IN(sp) IN(cr) IN(mi) IN(pc) IN(sr) IN(vr) IN(acc) IN(ne) IN(co) IN(clip) IN(comp) IN(vce) IN(div_in) IN(div_out) IN(dph)
         IN(timeout) IN(reads) IN(ram)
 #undef IN
@@ -115,35 +178,49 @@ static int parts(const char* what)
     return 1;
 }
 
+static void run_all(void);
 static void run_counted(void);
 static void run_compiled(void);
 
-static void run_checked(void)
+/* One of a task's two runs, to where it is compared */
+static void interpreted(void)
 {
-    struct snapshot* real = check.start + 1;
-    int i;
-
-    take(check.start);
+    check.kicked = &check.by_interpreted;
+    check.kicked->count = 0;
     check.budget = BUDGET;
+    leftover = 0;
     run_counted();
-    take(check.interpreted);
-    put_back(check.start);
+}
+static void compiled(void)
+{
+    check.kicked = &check.by_compiled;
+    check.kicked->count = 0;
     run_compiled();
     take(check.compiled);
-    check.tasks++;
+}
+
+static void run_checked(void)
+{
+    const u32 type = *(pu32)(DMEM + 0xFC0);
+    int i;
+
+    comparing = check.noting = 1;
+    check.read = 0;
+    take(check.start);
+    interpreted();
+    check.noting = 0;
+    take(check.interpreted);
+    put_back(check.start);
+    compiled();
+    *(type == M_GFXTASK ? &check.graphics : type == M_AUDTASK ? &check.audio : &check.others) += 1;
     parts("a task");
-    if (check.trials == 0)
-        return;
-    memcpy(real, check.interpreted, sizeof(*real));
     altering = 1;
     for (i = 0; i < check.trials; i++) {
         const uint64_t seed = check.seed;
 
         put_back(check.start);
         alter();
-        check.budget = BUDGET;
-        leftover = 0;
-        run_counted();
+        interpreted();
         if (check.budget <= 0 || leftover) {
             check.dropped++;
             continue;
@@ -152,13 +229,13 @@ static void run_checked(void)
         put_back(check.start);
         check.seed = seed;
         alter();
-        run_compiled();
-        take(check.compiled);
+        compiled();
         check.altered++;
         parts("an altered task");
     }
-    altering = 0;
-    put_back(real);
+    altering = comparing = 0;
+    put_back(check.start);
+    run_all();
 }
 
 static void check_begins(void)
@@ -172,7 +249,7 @@ static void check_begins(void)
         return;
     check.trials = trials ? atoi(trials) : 0;
     check.seed = 88172645463325252ull;
-    check.start = malloc(2 * sizeof(struct snapshot));
+    check.start = malloc(sizeof(struct snapshot));
     check.interpreted = malloc(sizeof(struct snapshot));
     check.compiled = malloc(sizeof(struct snapshot));
     if (!check.start || !check.interpreted || !check.compiled)
@@ -187,8 +264,10 @@ static void check_ends(void)
 {
     if (!check.on)
         return;
-    fprintf(stderr, "RSP check: %llu tasks and %llu altered ones compared (%llu dropped), %llu differ\n", (unsigned long long)check.tasks,
-            (unsigned long long)check.altered, (unsigned long long)check.dropped, (unsigned long long)check.differ);
+    fprintf(stderr, "RSP check: %llu graphics, %llu audio, %llu other tasks and %llu altered ones compared (%llu dropped), %llu kicks, %llu differ\n",
+            (unsigned long long)check.graphics, (unsigned long long)check.audio, (unsigned long long)check.others, (unsigned long long)check.altered,
+            (unsigned long long)check.dropped, (unsigned long long)check.kicks, (unsigned long long)check.differ);
+    free(check.by_interpreted.words); free(check.by_compiled.words);
     free(check.start); free(check.interpreted); free(check.compiled);
     memset(&check, 0, sizeof(check));
 }
