@@ -10,11 +10,12 @@
  * M64P_RSP_TRIALS=<n> runs each task n times more, both ways again, with a few words changed at random of what it read
  * from RDRAM (its commands, its data, an overlay), or the CPU's asking it to yield, or its having yielded, to reach what
  * no recorded play does. One the interpreter can't end within a budget, or that runs into words with no meaning (su.c's
- * leftover), is dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
+ * leftover), or hands over more than KEPT words, is dropped. RDRAM is copied whole, so nothing else may be writing it: run with M64P_RDP_SERIAL.
  */
-enum { RAM = 0x800000, BUDGET = 4000000, READS = 4096 };
-/* what a run handed the RDP: of each kick where it began, where it ended, and its words */
-struct kicked { u32* words; size_t count, room; };
+enum { RAM = 0x800000, BUDGET = 4000000, READS = 4096, KEPT = 1 << 20 };
+/* what a run handed the RDP: of each kick where it began, where it ended, and its words, of which the first KEPT are held
+ * (a task of a game's hands over some 80,000; one kick of an altered task's may be all of RDRAM) */
+struct kicked { u32* words; size_t count; };
 struct snapshot {
     unsigned char sp[0x2000];
     u32 cr[16], mi, pc, sr[32];
@@ -79,13 +80,8 @@ static void keep(const void* words, size_t count)
 {
     struct kicked* k = check.kicked;
 
-    if (k->count + count > k->room) {
-        k->room = 2 * (k->count + count);
-        k->words = realloc(k->words, k->room * sizeof(*k->words));
-        if (!k->words)
-            abort();
-    }
-    memcpy(k->words + k->count, words, count * sizeof(*k->words));
+    if (k->count + count <= KEPT)
+        memcpy(k->words + k->count, words, count * sizeof(*k->words));
     k->count += count;
 }
 
@@ -209,7 +205,7 @@ static void run_checked(void)
     take(check.start);
     interpreted();
     check.noting = 0;
-    ended = check.budget > 0;
+    ended = check.budget > 0 && check.kicked->count <= KEPT;
     if (ended) {
         take(check.interpreted);
         put_back(check.start);
@@ -217,7 +213,7 @@ static void run_checked(void)
         *(type == M_GFXTASK ? &check.graphics : type == M_AUDTASK ? &check.audio : &check.others) += 1;
         parts("a task");
     } else if (check.differ++ < 20) /* the game's own always end */
-        fprintf(stderr, "RSP check: a task after task %llu: the interpreter never ends it\n", tasks());
+        fprintf(stderr, "RSP check: a task after task %llu: the interpreter does not end it, or hands over too much\n", tasks());
     altering = 1;
     for (i = 0; ended && i < check.trials; i++) {
         const uint64_t seed = check.seed;
@@ -225,7 +221,7 @@ static void run_checked(void)
         put_back(check.start);
         alter();
         interpreted();
-        if (check.budget <= 0 || leftover) {
+        if (check.budget <= 0 || leftover || check.kicked->count > KEPT) {
             check.dropped++;
             continue;
         }
@@ -256,7 +252,9 @@ static void check_begins(void)
     check.start = malloc(sizeof(struct snapshot));
     check.interpreted = malloc(sizeof(struct snapshot));
     check.compiled = malloc(sizeof(struct snapshot));
-    if (!check.start || !check.interpreted || !check.compiled)
+    check.by_interpreted.words = malloc(KEPT * sizeof(u32));
+    check.by_compiled.words = malloc(KEPT * sizeof(u32));
+    if (!check.start || !check.interpreted || !check.compiled || !check.by_interpreted.words || !check.by_compiled.words)
         abort();
     /* the padding too is compared */
     memset(check.interpreted, 0, sizeof(struct snapshot));
